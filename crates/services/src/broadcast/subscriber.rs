@@ -184,7 +184,7 @@ impl BroadcastReceiver {
         match event {
             BroadcastEvent::PushNotification(notification) => {
                 inner.mark_caches_stale_for(&notification);
-                inner.publish_push_notification(notification).await;
+                inner.dispatch_remote_push_notification(&notification);
             }
             BroadcastEvent::PushServerUpdate(account_id) => {
                 if inner

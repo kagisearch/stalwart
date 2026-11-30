@@ -90,6 +90,16 @@ impl Server {
 }
 
 impl Inner {
+    /// Delivers a notification another node broadcast to this node's live
+    /// subscribers (EventSource and WebSocket connections). Unlike
+    /// [`Self::publish_push_notification`], it skips web push: every node
+    /// loads every account's push subscriptions, and the node where the change
+    /// happened already sent them, so sending here too would POST the same
+    /// state change once per node.
+    pub fn dispatch_remote_push_notification(&self, notification: &PushNotification) {
+        self.ipc.push_subscribers.dispatch(notification);
+    }
+
     pub async fn publish_push_notification(&self, notification: PushNotification) -> bool {
         if !self.ipc.push_subscribers.dispatch(&notification)
             || self
