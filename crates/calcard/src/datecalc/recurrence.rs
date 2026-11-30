@@ -214,6 +214,13 @@ impl<'a> Expander<'a> {
         } else if self.has_by_month() {
             self.expand_by_year_day(set);
             self.limit_by_month(set);
+        } else if self.has_by_month_day() && !self.has_by_year_day() {
+            // With no BYMONTH, the month comes from the start (RFC 8984
+            // section 4.3.3.1 implicitly adds BYMONTH set to the start's
+            // month), so FREQ=YEARLY;BYMONTHDAY=23 from February 23 repeats
+            // every February 23, as Apple Calendar and ical.js read it, not
+            // on the 23rd of every month.
+            self.expand_by_month_day(set);
         } else if self.has_by_month_day() {
             set.expand(|dt| {
                 (1..=12).filter_map(move |month| dt.with().month(month).day(1).build().ok())
