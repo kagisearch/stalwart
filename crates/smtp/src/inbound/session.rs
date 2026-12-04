@@ -272,8 +272,11 @@ impl<T: SessionStream> Session<T> {
                         Err(err) => match err {
                             Error::NeedsMoreData { .. } => break 'outer,
                             Error::UnknownCommand | Error::InvalidResponse { .. } => {
-                                // Check for port scanners
-                                if !self.is_authenticated() {
+                                // Check for port scanners, once per connection. A client
+                                // that starts TLS on a plaintext port sends a handshake
+                                // that parses as many invalid commands.
+                                if !self.is_authenticated() && !self.data.scan_strike {
+                                    self.data.scan_strike = true;
                                     match self
                                         .server
                                         .is_scanner_fail2banned(self.data.remote_ip)

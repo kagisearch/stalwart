@@ -68,6 +68,8 @@ pub struct Session<T: SessionStream> {
     pub stream_tx: Arc<tokio::sync::Mutex<WriteHalf<T>>>,
     pub in_flight: InFlight,
     pub remote_addr: IpAddr,
+    // Set once this connection has counted toward the port scanner ban.
+    pub scan_strike: bool,
     pub session_id: u64,
 }
 

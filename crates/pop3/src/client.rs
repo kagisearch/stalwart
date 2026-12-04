@@ -63,8 +63,9 @@ impl<T: SessionStream> Session<T> {
                     break;
                 }
                 Err(Error::Parse(err)) => {
-                    // Check for port scanners
-                    if matches!(&self.state, State::NotAuthenticated { .. },) {
+                    // Check for port scanners, once per connection
+                    if !self.scan_strike && matches!(&self.state, State::NotAuthenticated { .. }) {
+                        self.scan_strike = true;
                         match self.server.is_scanner_fail2banned(self.remote_addr).await {
                             Ok(true) => {
                                 trc::event!(

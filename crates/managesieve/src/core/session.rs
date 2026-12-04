@@ -35,6 +35,7 @@ impl SessionManager for ManageSieveSessionManager {
                 stream: session.stream,
                 in_flight: session.in_flight,
                 remote_addr: session.remote_ip,
+                scan_strike: false,
             };
 
             if session
@@ -150,6 +151,7 @@ impl<T: SessionStream> Session<T> {
             server: self.server,
             receiver,
             remote_addr: self.remote_addr,
+            scan_strike: self.scan_strike,
         })
     }
 }

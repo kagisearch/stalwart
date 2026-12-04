@@ -25,6 +25,8 @@ pub struct Session<T: AsyncRead + AsyncWrite> {
     pub receiver: Receiver<Command>,
     pub state: State,
     pub remote_addr: IpAddr,
+    // Set once this connection has counted toward the port scanner ban.
+    pub scan_strike: bool,
     pub stream: T,
     pub session_id: u64,
     pub in_flight: InFlight,
