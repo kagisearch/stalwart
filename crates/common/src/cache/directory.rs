@@ -4,7 +4,11 @@
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
 
-use crate::{Server, auth::DomainCache, cache::invalidate::CacheInvalidationBuilder};
+use crate::{
+    Server,
+    auth::{DomainCache, EmailCache},
+    cache::invalidate::CacheInvalidationBuilder,
+};
 use compact_str::CompactString;
 use registry::{
     schema::{
@@ -42,7 +46,7 @@ impl Server {
         let (local, domain) = self.validate_address(&account.email).await?;
 
         match self
-            .account_id_from_parts(local, domain.id)
+            .directory_account_id(&account.email, local, &domain)
             .await
             .caused_by(trc::location!())?
         {
@@ -519,6 +523,86 @@ impl Server {
                         .reason(failure)),
                 }
             }
+        }
+    }
+
+    /// Resolves the address a directory reports for an identity to the account
+    /// whose primary address it is.
+    ///
+    /// The address index also holds aliases and mailing list addresses. An alias
+    /// can be given to an account by someone other than its owner, and the
+    /// address is all that links a directory identity to an account, so a match
+    /// through an alias does not show that the identity owns the account holding
+    /// it. Resolving it would sign the identity in as that account. An address
+    /// held as an alias or by a list is therefore refused, also when the
+    /// directory has no account at it yet: it already belongs to someone, so it
+    /// is not one to provision a new account for.
+    ///
+    /// Accounts created through the registry store their name lowercased, while
+    /// accounts provisioned from a directory keep the case it reported, so the
+    /// reported local part is looked up first and its lowercase form after it.
+    async fn directory_account_id(
+        &self,
+        email: &str,
+        local: &str,
+        domain: &DomainCache,
+    ) -> trc::Result<Option<u32>> {
+        let lowercase = local
+            .chars()
+            .flat_map(char::to_lowercase)
+            .collect::<String>();
+        let mut held_by = None;
+        for local_part in [local, lowercase.as_str()] {
+            match self
+                .rcpt_id_from_parts(local_part, domain.id)
+                .await
+                .caused_by(trc::location!())?
+            {
+                Some(EmailCache::Account(account_id)) => {
+                    // An account's first address is its primary one.
+                    if self
+                        .try_account(account_id)
+                        .await
+                        .caused_by(trc::location!())?
+                        .is_some_and(|account| {
+                            account.addresses.first().is_some_and(|primary| {
+                                primary.domain_id == domain.id
+                                    && primary
+                                        .local_part
+                                        .chars()
+                                        .flat_map(char::to_lowercase)
+                                        .eq(lowercase.chars())
+                            })
+                        })
+                    {
+                        return Ok(Some(account_id));
+                    }
+                    held_by = Some(account_id);
+                }
+                Some(
+                    EmailCache::DisabledAccountAddress(id)
+                    | EmailCache::MailingList(id)
+                    | EmailCache::DisabledListAddress(id),
+                ) => {
+                    held_by = Some(id);
+                }
+                None => {}
+            }
+            if lowercase == local {
+                break;
+            }
+        }
+
+        match held_by {
+            Some(id) => Err(trc::AuthEvent::Error
+                .into_err()
+                .details(concat!(
+                    "Directory address is not the primary address of an account, ",
+                    "it is held as an alias or by a mailing list"
+                ))
+                .ctx(trc::Key::AccountName, CompactString::from(email))
+                .ctx(trc::Key::Id, id)),
+            None => Ok(None),
         }
     }
 
