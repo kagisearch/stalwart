@@ -64,14 +64,17 @@ impl<T: SessionStream> Session<T> {
                         break;
                     }
 
-                    // Check for port scanners
-                    if matches!(
-                        (&self.state, response.key(trc::Key::Code)),
-                        (
-                            State::NotAuthenticated { .. },
-                            Some(trc::Value::String(v))
-                        ) if v == "PARSE"
-                    ) {
+                    // Check for port scanners, once per connection
+                    if !self.scan_strike
+                        && matches!(
+                            (&self.state, response.key(trc::Key::Code)),
+                            (
+                                State::NotAuthenticated { .. },
+                                Some(trc::Value::String(v))
+                            ) if v == "PARSE"
+                        )
+                    {
+                        self.scan_strike = true;
                         match self.server.is_scanner_fail2banned(self.remote_addr).await {
                             Ok(true) => {
                                 trc::event!(

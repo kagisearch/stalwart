@@ -39,6 +39,7 @@ impl SessionManager for Pop3SessionManager {
                 stream: session.stream,
                 in_flight: session.in_flight,
                 remote_addr: session.remote_ip,
+                scan_strike: false,
                 session_id: session.session_id,
             };
 
@@ -148,6 +149,7 @@ impl<T: SessionStream> Session<T> {
             session_id: self.session_id,
             in_flight: self.in_flight,
             remote_addr: self.remote_addr,
+            scan_strike: self.scan_strike,
         })
     }
 }

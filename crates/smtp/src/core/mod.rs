@@ -91,6 +91,9 @@ pub struct SessionData {
 
     pub authenticated_as: Option<AccountInfo>,
     pub auth_errors: usize,
+    // Set once this connection has counted toward the port scanner ban, so a
+    // single bad connection is one strike however many lines it sends.
+    pub scan_strike: bool,
 
     pub priority: i16,
     pub delivery_by: i64,
@@ -174,6 +177,7 @@ impl SessionData {
             message_size: 0,
             message_memory: None,
             auth_errors: 0,
+            scan_strike: false,
             messages_sent: 0,
             bytes_left: 0,
             delivery_by: 0,
@@ -309,6 +313,7 @@ impl SessionData {
             message_memory: None,
             authenticated_as: Some(authenticated_as),
             auth_errors: 0,
+            scan_strike: false,
             priority: 0,
             delivery_by: 0,
             future_release: 0,
