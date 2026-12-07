@@ -11,6 +11,7 @@ use crate::{
     runtime::{RuntimeError, tests::test_header::MimeOptsRef},
 };
 use mail_parser::{HeaderName, PartId};
+use std::borrow::Cow;
 
 impl<'x> Context<'x> {
     pub(crate) fn exec_addheader(
@@ -30,7 +31,7 @@ impl<'x> Context<'x> {
 
         if !header_name.is_empty()
             && let Some(header_name) = HeaderName::parse(self.alloc_string(header_name))
-            && !self.runtime.protected_headers.contains(&header_name)
+            && !self.runtime.is_protected_header(&header_name)
         {
             let header_value = self.alloc_string(
                 self.eval_value(script, add.value)?
@@ -62,7 +63,7 @@ impl<'x> Context<'x> {
         let mut deleted_bytes = 0;
         let mut error = None;
 
-        if self.runtime.protected_headers.contains(&header_name) {
+        if self.runtime.is_protected_header(&header_name) {
             return Ok(());
         }
 
@@ -169,4 +170,33 @@ impl RemoveCrLf for &str {
         }
         header_value
     }
+}
+
+/// FORK: a header value with no line break left in it, as a line break would
+/// end the header line and let the rest of the value start a header of its
+/// own. A fold (a line break followed by a space or tab) unfolds as a reader
+/// would unfold it, any other line break becomes a space, and one at the end
+/// is dropped.
+pub(crate) fn unfold_value(value: &str) -> Cow<'_, str> {
+    if !value.contains(['\r', '\n']) {
+        return Cow::Borrowed(value);
+    }
+    let mut unfolded = String::with_capacity(value.len());
+    let mut chars = value.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if matches!(ch, '\r' | '\n') {
+            while chars.next_if(|ch| matches!(ch, '\r' | '\n')).is_some() {}
+            if chars.peek().is_some_and(|ch| !matches!(ch, ' ' | '\t')) {
+                unfolded.push(' ');
+            }
+        } else {
+            unfolded.push(ch);
+        }
+    }
+    Cow::Owned(unfolded)
+}
+
+/// FORK: writes a header value with [`unfold_value`].
+pub(crate) fn write_header_value(out: &mut Vec<u8>, value: &str) {
+    out.extend_from_slice(unfold_value(value).as_bytes());
 }

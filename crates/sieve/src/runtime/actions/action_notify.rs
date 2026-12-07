@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
 
+use super::action_editheader::{unfold_value, write_header_value};
 use super::action_vacation::MAX_SUBJECT_LEN;
 use crate::runtime::platform;
 use crate::{
@@ -20,6 +21,17 @@ use mail_parser::HeaderName;
 use std::borrow::Cow;
 
 const DEFAULT_IMPORTANCE_HEADERS: (&str, &str) = ("Normal", "3 (Normal)");
+
+/// FORK: the header fields a notification is always written with. A URI's
+/// Subject, Date and Message-ID take the place of the generated ones.
+const NOTIFY_HEADERS: &[HeaderName<'static>] = &[
+    HeaderName::From,
+    HeaderName::Importance,
+    HeaderName::XPriority,
+    HeaderName::AutoSubmitted,
+    HeaderName::Other(Cow::Borrowed("X-Sieve")),
+    HeaderName::ContentType,
+];
 
 impl<'x> Context<'x> {
     pub(crate) fn exec_notify(
@@ -54,9 +66,17 @@ impl<'x> Context<'x> {
 
         if is_mailto || has_fcc {
             let params = if is_mailto {
-                let Some(params) = parse_mailto(params) else {
+                let Some(mut params) = parse_mailto(params) else {
                     return Ok(());
                 };
+                // FORK: an address with a line break is not an address, and
+                // the notification goes to the others
+                for addresses in [&mut params.to, &mut params.cc, &mut params.bcc] {
+                    addresses.retain(|address| !address.contains(['\r', '\n']));
+                }
+                if params.to.is_empty() && params.cc.is_empty() && params.bcc.is_empty() {
+                    return Ok(());
+                }
                 params
             } else {
                 MailtoMessage::default()
@@ -179,7 +199,7 @@ impl<'x> Context<'x> {
 
         let mut message = Vec::with_capacity(message_len);
         message.extend_from_slice(b"From: ");
-        message.extend_from_slice(from.as_bytes());
+        write_header_value(&mut message, from);
         message.extend_from_slice(b"\r\n");
 
         for (header, addresses) in [("To: ", &params.to), ("Cc: ", &params.cc)] {
@@ -205,25 +225,32 @@ impl<'x> Context<'x> {
         let mut has_date = false;
         let mut has_message_id = false;
         for (header, value) in &params.headers {
+            // FORK: the URI cannot set a protected header, a field with an
+            // invalid name, or a second copy of one written here
+            let Some(header) = HeaderName::parse(header.as_str()) else {
+                continue;
+            };
+            if self.runtime.is_protected_header(&header) || NOTIFY_HEADERS.contains(&header) {
+                continue;
+            }
             match header {
                 HeaderName::Subject => {
                     has_subject = value.into();
                     continue;
                 }
+                HeaderName::Date if has_date => continue,
                 HeaderName::Date => {
                     has_date = true;
                 }
+                HeaderName::MessageId if has_message_id => continue,
                 HeaderName::MessageId => {
                     has_message_id = true;
-                }
-                HeaderName::From => {
-                    continue;
                 }
                 _ => (),
             }
             message.extend_from_slice(header.as_str().as_bytes());
             message.extend_from_slice(b": ");
-            message.extend_from_slice(value.as_bytes());
+            write_header_value(&mut message, value);
             message.extend_from_slice(b"\r\n");
         }
 
@@ -255,6 +282,7 @@ impl<'x> Context<'x> {
         } else {
             self.message.subject().unwrap_or_default()
         };
+        let subject = unfold_value(subject);
         let mut iter = subject.chars().enumerate();
         let mut buf = [0; 4];
         #[allow(clippy::while_let_on_iterator)]
