@@ -144,9 +144,12 @@ impl<'x> Context<'x> {
     fn notify_from<'a>(&self, from: Option<&'a Variable<'x>>) -> Cow<'a, str> {
         if let Some(from) = from {
             let from = from.to_string();
-            if from
-                .to_ascii_lowercase()
-                .contains(&self.user_address.to_ascii_lowercase())
+            let lower = from.to_ascii_lowercase();
+            // FORK: the address the message was sent to is accepted as well,
+            // so naming it does not fall back to the default From
+            if lower.contains(&self.user_address.to_ascii_lowercase())
+                || (!self.reply_address.is_empty()
+                    && lower.contains(&self.reply_address.to_ascii_lowercase()))
             {
                 return header_safe(from, self.runtime.max_header_size);
             }
@@ -204,9 +207,15 @@ impl<'x> Context<'x> {
         let mut has_subject = None;
         for (header, value) in &params.headers {
             match header {
+                // FORK: the URI cannot set a protected header, Subject included
+                header if self.runtime.is_protected_header(header) => (),
                 HeaderName::Subject => {
                     has_subject = value.into();
                 }
+                // FORK: fields every notification is written with, which
+                // the URI would otherwise duplicate
+                HeaderName::Importance | HeaderName::XPriority => (),
+                HeaderName::Other(name) if name.eq_ignore_ascii_case("X-Sieve") => (),
                 HeaderName::From
                 | HeaderName::Date
                 | HeaderName::MessageId

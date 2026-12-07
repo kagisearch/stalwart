@@ -951,7 +951,11 @@ impl SieveScriptIngest for Server {
             && generated
                 .iter()
                 .any(|message| message.source == MessageSource::Redirect)
-            && let Some(aligned) = aligned_from(&message, mail_from.domain_part())
+            && let Some(aligned) = match aligned_from(&message, mail_from.domain_part()) {
+                Some(aligned) => Some(aligned),
+                // FORK: also a From on any other domain hosted here
+                None => super::sender::hosted_from(self, &message).await?,
+            }
         {
             generated.retain(|message| message.source != MessageSource::Redirect);
             trc::event!(
