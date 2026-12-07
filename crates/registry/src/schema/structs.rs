@@ -4586,6 +4586,12 @@ pub struct OidcDirectory {
     #[serde(rename = "trustedProvider")]
     pub trusted_provider: bool,
     // SPDX-SnippetEnd
+    // Fork addition with a fork-local property id. It is stored as field 18
+    // and flag 10, after upstream's 18 fields and 10 flags. If upstream adds a
+    // field to this object, this flag must stay after upstream's fields in the
+    // stored layout (see the Pickle impl in structs_impl.rs).
+    #[serde(rename = "createAccounts")]
+    pub create_accounts: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

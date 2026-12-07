@@ -45,6 +45,10 @@ impl OpenIdDirectory {
             .reason("Unsupported credentials type for OIDC backend"))
     }
 
+    pub fn creates_accounts(&self) -> bool {
+        self.config.create_accounts
+    }
+
     pub fn accepts_issuer(&self, issuer: &str) -> bool {
         self.issuers.iter().any(|accepted| accepted == issuer)
     }

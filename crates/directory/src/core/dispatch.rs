@@ -68,6 +68,15 @@ impl Directory {
         }
     }
 
+    /// Whether an identity this directory authenticates, and no local account
+    /// matches, gets a new account created for it.
+    pub fn creates_accounts(&self) -> bool {
+        match &self {
+            Directory::OpenId(directory) => directory.creates_accounts(),
+            _ => true,
+        }
+    }
+
     pub fn accepts_oidc_issuer(&self, issuer: &str) -> bool {
         match &self {
             Directory::OpenId(directory) => directory.accepts_issuer(issuer),

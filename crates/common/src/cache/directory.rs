@@ -219,6 +219,26 @@ impl Server {
                 }
                 // SPDX-SnippetEnd
 
+                // A deployment that creates every account itself, before its user
+                // can sign in, turns creation off: an identity with no account is
+                // then one it has not provisioned or has already removed.
+                if self
+                    .get_directory_for_cached_domain(&domain)
+                    .is_some_and(|directory| !directory.creates_accounts())
+                {
+                    return Err(trc::AuthEvent::Error
+                        .into_err()
+                        .details(concat!(
+                            "No account for this directory identity ",
+                            "and the directory does not create accounts"
+                        ))
+                        .ctx(
+                            trc::Key::AccountName,
+                            CompactString::from(account.email.as_str()),
+                        )
+                        .ctx(trc::Key::Domain, CompactString::from(domain.name())));
+                }
+
                 let mut aliases = Vec::with_capacity(account.email_aliases.len());
                 for alias in account.email_aliases {
                     if let Some((local, alias_domain)) = self.validate_alias(&alias).await?

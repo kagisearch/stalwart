@@ -834,6 +834,7 @@ impl EnumImpl for Property {
             b"context" => Property::Context,
             b"count" => Property::Count,
             b"create" => Property::Create,
+            b"createAccounts" => Property::CreateAccounts,
             b"createdAt" => Property::CreatedAt,
             b"createdBy" => Property::CreatedBy,
             b"credentialId" => Property::CredentialId,
@@ -1890,6 +1891,7 @@ impl EnumImpl for Property {
             b"context" => Property::Context,
             b"count" => Property::Count,
             b"create" => Property::Create,
+            b"createAccounts" => Property::CreateAccounts,
             b"createdAt" => Property::CreatedAt,
             b"credentialId" => Property::CredentialId,
             b"credentials" => Property::Credentials,
@@ -2942,6 +2944,7 @@ impl EnumImpl for Property {
             Property::Context => "context",
             Property::Count => "count",
             Property::Create => "create",
+            Property::CreateAccounts => "createAccounts",
             Property::CreatedAt => "createdAt",
             // SPDX-SnippetBegin
             // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
@@ -4325,6 +4328,7 @@ impl EnumImpl for Property {
             364 => Some(Property::Context),
             301 => Some(Property::Count),
             444 => Some(Property::Create),
+            60000 => Some(Property::CreateAccounts),
             60 => Some(Property::CreatedAt),
             // SPDX-SnippetBegin
             // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
@@ -5489,7 +5493,8 @@ impl EnumImpl for Property {
         }
     }
 
-    const COUNT: usize = 1062;
+    // One past the highest id, which is the fork's CreateAccounts.
+    const COUNT: usize = 60001;
 }
 
 impl serde::Serialize for Property {

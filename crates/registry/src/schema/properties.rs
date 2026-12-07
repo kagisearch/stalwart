@@ -584,6 +584,9 @@ pub enum Property {
     Context = 364,
     Count = 301,
     Create = 444,
+    // Fork addition. Upstream numbers its properties in sequence; ids from
+    // 60000 up are left to the fork so that upstream growth cannot collide.
+    CreateAccounts = 60000,
     CreatedAt = 60,
     // SPDX-SnippetBegin
     // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
