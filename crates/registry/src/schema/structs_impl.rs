@@ -52314,6 +52314,7 @@ impl Pickle for OidcDirectory {
             bitmap |= 1 << 9;
         }
         // SPDX-SnippetEnd
+        // Fork addition: keep it after upstream's fields and flags.
         if self.create_accounts {
             bitmap |= 1 << 10;
         }
