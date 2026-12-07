@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
 
-use super::action_editheader::RemoveCrLf;
+use super::action_editheader::{RemoveCrLf, unfold_value};
 use crate::{
     Context, Sieve,
     bytecode::{ops, rec::tag},
@@ -42,18 +42,42 @@ impl<'x> Context<'x> {
         self.has_changes = true;
 
         let body = self.eval_value(script, replace.replacement)?.into_string();
-        let mut body = self.intern_cow(body);
-        // FORK: the entity only brings its MIME header fields, and a protected
-        // From or Subject is not replaced
-        if replace.mime {
-            body = self.intern_cow(self.mime_entity(body));
-        }
+        let body = self.intern_cow(body);
+        // FORK: a protected From or Subject is not replaced, and the entity
+        // cannot bring protected fields or a second copy of the fields of the
+        // message's header block
         let has_subject = replace.subject.tag != tag::NONE
             && !self.runtime.is_protected_header(&HeaderName::Subject);
         let has_from =
             replace.from.tag != tag::NONE && !self.runtime.is_protected_header(&HeaderName::From);
+        let entity = if !replace.mime {
+            None
+        } else if part_id == ROOT_PART {
+            let mut written = vec![
+                HeaderName::From,
+                HeaderName::Date,
+                HeaderName::MessageId,
+                HeaderName::MimeVersion,
+                HeaderName::OriginalFrom,
+                HeaderName::OriginalSubject,
+            ];
+            if has_subject
+                || self
+                    .part_headers(part)
+                    .any(|header| header.name() == HeaderName::Subject)
+            {
+                written.push(HeaderName::Subject);
+            }
+            self.mime_entity(body, &written)
+                .map(|entity| self.intern_cow(entity))
+        } else {
+            self.mime_entity(body, &[])
+                .map(|entity| self.intern_cow(entity))
+        };
+        let mime = entity.is_some();
+        let body = entity.unwrap_or(body);
 
-        let (format, encoding, encoded_len) = if replace.mime {
+        let (format, encoding, encoded_len) = if mime {
             TransferEncoding::select_entity(body)
         } else {
             let (encoding, encoded_len) = TransferEncoding::select(body);
@@ -142,7 +166,7 @@ impl<'x> Context<'x> {
             }
         }
 
-        if !replace.mime {
+        if !mime {
             headers.push(self.new_header(HeaderName::ContentType, "text/plain; charset=utf-8"));
         }
         if let Some(cte) = encoding.header_value() {
@@ -176,10 +200,9 @@ impl<'x> Context<'x> {
                 .as_ref()
                 .remove_crlf(self.runtime.max_header_size),
             // FORK: a decoded subject can hold line breaks
-            None => self
-                .root_text(&HeaderName::Subject)
-                .unwrap_or_default()
-                .replace(['\r', '\n'], ""),
+            None => {
+                unfold_value(self.root_text(&HeaderName::Subject).unwrap_or_default()).into_owned()
+            }
         };
 
         #[cfg(all(test, stalwart_tests))]
@@ -302,55 +325,65 @@ impl<'x> Context<'x> {
     }
 
     /// FORK: a MIME entity from a script (`vacation :mime`, `replace :mime`)
-    /// keeping only the MIME fields in its header block: `Content-*` and
-    /// `MIME-Version`, when not protected. No other field has a MIME meaning
-    /// in an entity (RFC 2045, section 2.4), and the entity's header block
-    /// becomes part of the header block it is placed under, so any other
-    /// field there would be a header the script added to the message. Lines
-    /// that are not a field, or the continuation of a kept one, are dropped
-    /// too. The header block ends at the first empty line, and the body after
-    /// it is left as written.
-    pub(crate) fn mime_entity<'y>(&self, entity: &'y str) -> Cow<'y, str> {
-        let mut kept = String::new();
-        let mut dropped = false;
+    /// whose header block is placed under the header fields the runtime
+    /// writes for the message. Fields with a protected name, and fields named
+    /// in `written`, which the runtime writes itself, are dropped with their
+    /// continuation lines, and so are lines that are not a field: readers skip
+    /// them and take the fields after them as headers. A CR on its own ends a
+    /// line of the header block, as it does for some readers, and is written
+    /// as CRLF. The header block ends at the first empty line, and the body
+    /// after it is left as written. A byte order mark before the header block
+    /// is dropped.
+    ///
+    /// Text that does not start with a header field, and has none before its
+    /// first empty line (or has no empty line), is not an entity but a plain
+    /// body, and `None` is returned: the caller sends it as if `:mime` was not
+    /// given.
+    pub(crate) fn mime_entity<'y>(
+        &self,
+        entity: &'y str,
+        written: &[HeaderName<'static>],
+    ) -> Option<Cow<'y, str>> {
+        let without_bom = entity.strip_prefix('\u{feff}');
+        let entity = without_bom.unwrap_or(entity);
+        let (lines, empty_line) = header_block(entity);
+        let first_is_field = lines
+            .first()
+            .is_some_and(|(content, _)| field_name(content).is_some());
+        let has_field = lines
+            .iter()
+            .any(|(content, _)| field_name(content).is_some());
+        if !lines.is_empty() && !first_is_field && (empty_line.is_none() || !has_field) {
+            return None;
+        }
+
+        let mut kept = String::with_capacity(entity.len());
+        let mut changed = false;
         let mut keep_field = false;
-        let mut body_start = entity.len();
-        let mut offset = 0;
-        for line in entity.split_inclusive('\n') {
-            let content = line
-                .strip_suffix('\n')
-                .map_or(line, |line| line.strip_suffix('\r').unwrap_or(line));
-            if content.is_empty() {
-                body_start = offset;
-                break;
-            }
-            offset += line.len();
-            keep_field = if content.contains('\r') {
-                // A CR on its own ends the line for some parsers
-                false
-            } else if content.starts_with([' ', '\t']) {
+        for (content, line_end) in lines {
+            keep_field = if content.starts_with([' ', '\t']) {
                 keep_field
             } else {
-                content
-                    .split_once(':')
-                    .and_then(|(name, _)| HeaderName::parse(name.trim_end_matches([' ', '\t'])))
-                    .is_some_and(|name| {
-                        (name == HeaderName::MimeVersion || name.is_content_header())
-                            && !self.runtime.is_protected_header(&name)
-                    })
+                field_name(content).is_some_and(|name| {
+                    !self.runtime.is_protected_header(&name) && !written.contains(&name)
+                })
             };
             if keep_field {
-                kept.push_str(line);
-            } else {
-                dropped = true;
+                kept.push_str(content);
+                kept.push_str(if line_end == "\r" { "\r\n" } else { line_end });
             }
+            changed |= !keep_field || line_end == "\r";
         }
-        if dropped {
+        if let Some((line_end, body_start)) = empty_line {
+            kept.push_str(if line_end == "\r" { "\r\n" } else { line_end });
             kept.push_str(&entity[body_start..]);
+            changed |= line_end == "\r";
+        }
+        Some(if changed {
             Cow::Owned(kept)
         } else {
             Cow::Borrowed(entity)
-        }
+        })
     }
 
     fn header_value(&self, value: &str) -> &'x str {
@@ -414,4 +447,43 @@ pub(crate) fn make_test_boundary() -> String {
 #[cfg(all(test, stalwart_tests))]
 pub(crate) fn reset_test_boundary() {
     COUNTER.with(|c| c.replace(0));
+}
+
+/// FORK: the lines of a header block, each with its line ending (CRLF, LF,
+/// a CR of its own, or none at the end of the text), up to the first empty
+/// line. Also returns that empty line's ending and the offset after it.
+#[allow(clippy::type_complexity)]
+fn header_block(entity: &str) -> (Vec<(&str, &str)>, Option<(&str, usize)>) {
+    let mut lines = Vec::new();
+    let mut start = 0;
+    let bytes = entity.as_bytes();
+    while start < bytes.len() {
+        let end = bytes[start..]
+            .iter()
+            .position(|ch| matches!(ch, b'\r' | b'\n'))
+            .map_or(bytes.len(), |pos| start + pos);
+        let line_end = match &bytes[end..] {
+            [b'\r', b'\n', ..] => "\r\n",
+            [b'\r', ..] => "\r",
+            [b'\n', ..] => "\n",
+            _ => "",
+        };
+        let content = &entity[start..end];
+        start = end + line_end.len();
+        if content.is_empty() {
+            return (lines, Some((line_end, start)));
+        }
+        lines.push((content, line_end));
+    }
+    (lines, None)
+}
+
+/// FORK: the name of the header field a line starts, if it starts one: a
+/// valid field name, optionally followed by spaces or tabs, and a colon.
+fn field_name(content: &str) -> Option<HeaderName<'_>> {
+    if content.starts_with([' ', '\t']) {
+        return None;
+    }
+    let (name, _) = content.split_once(':')?;
+    HeaderName::parse(name.trim_end_matches([' ', '\t']))
 }

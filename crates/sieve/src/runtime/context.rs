@@ -5,6 +5,7 @@
  */
 
 use super::Arena;
+use super::actions::action_editheader::unfold_value;
 use super::message::{
     edits::Edits,
     parts::{PartCursor, ROOT_PART, Scope, empty_message},
@@ -1101,7 +1102,7 @@ impl<'x> Context<'x> {
     pub fn set_user_full_name(&mut self, name: &str) {
         let mut name_ = String::with_capacity(name.len());
         // FORK: the name goes in the From header of generated messages
-        for ch in name.chars().filter(|ch| !matches!(ch, '\r' | '\n')) {
+        for ch in unfold_value(name).chars() {
             if ['\"', '\\'].contains(&ch) {
                 name_.push('\\');
             }

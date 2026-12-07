@@ -244,12 +244,14 @@ impl<'x> Context<'x> {
             vacation_subject = self.runtime.vacation_default_subject.as_ref().into();
         }
         let reason = self.eval_value(script, vacation.reason)?.into_string();
-        // FORK: a MIME reason only adds the MIME fields of its entity
-        let vacation_body = if vacation.mime {
-            self.mime_entity(&reason)
+        // FORK: a MIME reason cannot bring protected fields or the fields
+        // written here, and one that is not an entity is sent as plain text
+        let entity = if vacation.mime {
+            self.mime_entity(&reason, VACATION_HEADERS)
         } else {
-            Cow::Borrowed(reason.as_ref())
+            None
         };
+        let vacation_body = entity.as_deref().unwrap_or(reason.as_ref());
         let message_len = vacation_body.len()
             + vacation_from.len()
             + vacation_to_full.map_or(vacation_to.len(), |t| t.len())
@@ -290,7 +292,7 @@ impl<'x> Context<'x> {
         message.extend_from_slice(b"\r\n");
 
         write_header(&mut message, "Auto-Submitted: ", "auto-replied");
-        if !vacation.mime {
+        if entity.is_none() {
             message.extend_from_slice(b"Content-type: text/plain; charset=utf-8\r\n\r\n");
         }
         message.extend_from_slice(vacation_body.as_bytes());
@@ -326,6 +328,18 @@ impl<'x> Context<'x> {
         Ok(())
     }
 }
+
+/// FORK: the header fields a vacation reply is written with.
+const VACATION_HEADERS: &[HeaderName<'static>] = &[
+    HeaderName::From,
+    HeaderName::To,
+    HeaderName::Subject,
+    HeaderName::InReplyTo,
+    HeaderName::References,
+    HeaderName::Date,
+    HeaderName::MessageId,
+    HeaderName::AutoSubmitted,
+];
 
 fn write_header(buf: &mut Vec<u8>, name: &str, value: &str) {
     buf.extend_from_slice(name.as_bytes());
