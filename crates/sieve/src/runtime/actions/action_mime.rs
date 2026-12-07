@@ -335,10 +335,10 @@ impl<'x> Context<'x> {
     /// after it is left as written. A byte order mark before the header block
     /// is dropped.
     ///
-    /// Text that does not start with a header field, and has none before its
-    /// first empty line (or has no empty line), is not an entity but a plain
-    /// body, and `None` is returned: the caller sends it as if `:mime` was not
-    /// given.
+    /// Text that does not start with a header field, or has no empty line, is
+    /// not an entity but a plain body, and `None` is returned: the caller
+    /// sends it as if `:mime` was not given. The exception is text made only
+    /// of header fields, one of them a MIME field: an entity with no body.
     pub(crate) fn mime_entity<'y>(
         &self,
         entity: &'y str,
@@ -350,10 +350,16 @@ impl<'x> Context<'x> {
         let first_is_field = lines
             .first()
             .is_some_and(|(content, _)| field_name(content).is_some());
-        let has_field = lines
-            .iter()
-            .any(|(content, _)| field_name(content).is_some());
-        if !lines.is_empty() && !first_is_field && (empty_line.is_none() || !has_field) {
+        let is_entity = first_is_field
+            && (empty_line.is_some()
+                || (lines.iter().all(|(content, _)| {
+                    content.starts_with([' ', '\t']) || field_name(content).is_some()
+                }) && lines.iter().any(|(content, _)| {
+                    field_name(content).is_some_and(|name| {
+                        name == HeaderName::MimeVersion || name.is_content_header()
+                    })
+                })));
+        if !lines.is_empty() && !is_entity {
             return None;
         }
 
