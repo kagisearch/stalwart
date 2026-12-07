@@ -52314,7 +52314,10 @@ impl Pickle for OidcDirectory {
             bitmap |= 1 << 9;
         }
         // SPDX-SnippetEnd
-        let block = crate::pickle::begin_block(out, 18, 10, bitmap);
+        if self.create_accounts {
+            bitmap |= 1 << 10;
+        }
+        let block = crate::pickle::begin_block(out, 19, 11, bitmap);
         self.description.pickle(out);
         self.issuer_url.pickle(out);
         self.claim_username.pickle(out);
@@ -52448,6 +52451,7 @@ impl Pickle for OidcDirectory {
         #[cfg(feature = "enterprise")]
         let field17: bool = if block.has(17) { block.flag(9) } else { false };
         // SPDX-SnippetEnd
+        let field18: bool = if block.has(18) { block.flag(10) } else { true };
         stream.close_block(block);
         Some(Self {
             description: field0,
@@ -52478,6 +52482,7 @@ impl Pickle for OidcDirectory {
             #[cfg(feature = "enterprise")]
             trusted_provider: field17,
             // SPDX-SnippetEnd
+            create_accounts: field18,
         })
     }
 }
@@ -52513,6 +52518,7 @@ impl Default for OidcDirectory {
             #[cfg(feature = "enterprise")]
             trusted_provider: false,
             // SPDX-SnippetEnd
+            create_accounts: true,
         }
     }
 }
@@ -52523,7 +52529,7 @@ impl IntoValue for OidcDirectory {
     }
 
     fn into_value_with(self, opts: ValueOptions) -> JmapValue<'static> {
-        let mut map = jmap_tools::Map::with_capacity(20);
+        let mut map = jmap_tools::Map::with_capacity(21);
         map.insert_unchecked(
             Property::Description,
             self.description.into_value_with(opts),
@@ -52600,6 +52606,10 @@ impl IntoValue for OidcDirectory {
             self.trusted_provider.into_value_with(opts),
         );
         // SPDX-SnippetEnd
+        map.insert_unchecked(
+            Property::CreateAccounts,
+            self.create_accounts.into_value_with(opts),
+        );
         JmapValue::Object(map)
     }
 }
@@ -52663,6 +52673,7 @@ impl RegistryJsonPropertyPatch for OidcDirectory {
             #[cfg(feature = "enterprise")]
             Some(Property::TrustedProvider) => self.trusted_provider.patch(pointer, value),
             // SPDX-SnippetEnd
+            Some(Property::CreateAccounts) => self.create_accounts.patch(pointer, value),
             Some(Property::Type) => Ok(MaybeUnpatched::Unpatched {
                 property: Property::Type,
                 value,

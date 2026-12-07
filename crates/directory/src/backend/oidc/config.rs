@@ -104,6 +104,7 @@ impl OpenIdDirectory {
             skip_audience_validation: config.skip_audience_validation,
             allow_id_token_claims: config.allow_id_token_claims,
             lenient_issuer_match: config.lenient_issuer_match,
+            create_accounts: config.create_accounts,
         })
         .await
         .map(Directory::OpenId)

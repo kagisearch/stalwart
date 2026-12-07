@@ -4586,6 +4586,8 @@ pub struct OidcDirectory {
     #[serde(rename = "trustedProvider")]
     pub trusted_provider: bool,
     // SPDX-SnippetEnd
+    #[serde(rename = "createAccounts")]
+    pub create_accounts: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

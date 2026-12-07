@@ -584,6 +584,7 @@ pub enum Property {
     Context = 364,
     Count = 301,
     Create = 444,
+    CreateAccounts = 1062,
     CreatedAt = 60,
     // SPDX-SnippetBegin
     // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>

@@ -67,6 +67,7 @@ pub struct OidcConfig {
     pub skip_audience_validation: bool,
     pub allow_id_token_claims: bool,
     pub lenient_issuer_match: bool,
+    pub create_accounts: bool,
 }
 
 pub enum OpaqueValidation {

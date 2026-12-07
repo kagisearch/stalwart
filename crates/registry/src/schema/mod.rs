@@ -142,3 +142,7 @@ impl From<Property> for String {
 #[rustfmt::skip]
 #[path = "../../../../../stalwart-tests/unit/registry/src/schema/tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "../../../../../stalwart-tests/unit/registry/src/schema/fork_tests.rs"]
+mod fork_tests;
