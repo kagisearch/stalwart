@@ -1,4 +1,6 @@
 target/
+# nix build out-links (result, result-*)
+/result*
 *.failed
 *_failed
 run.sh

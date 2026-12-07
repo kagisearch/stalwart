@@ -12,14 +12,50 @@
 
   outputs =
     { flake-parts, ... }@inputs:
+    let
+      # The Rust toolchain builds use, pinned to match the dev shell below.
+      # Minimal profile: no rust-analyzer/clippy in the build closure.
+      mkRustPlatform =
+        pkgs:
+        let
+          toolchain = (inputs.rust-overlay.lib.mkRustBin { } pkgs).stable."1.98.0".minimal;
+        in
+        pkgs.makeRustPlatform {
+          cargo = toolchain;
+          rustc = toolchain;
+        };
+
+      # The `enterprise` feature puts Stalwart under the SELv2 licence, which
+      # nixpkgs marks unfree. Consumers of the overlay need this predicate too.
+      allowStalwart = pkg: (pkg.pname or "") == "stalwart";
+    in
     flake-parts.lib.mkFlake { inherit inputs; } {
       systems = [
         "x86_64-linux"
         "aarch64-darwin"
       ];
+
+      flake.overlays.default = final: prev: rec {
+        stalwart = final.callPackage ./nix/package.nix {
+          rustPlatform = mkRustPlatform final;
+        };
+        # No LTO: for local dev environments, not deployments.
+        stalwart-fast = stalwart.override { optimize = false; };
+      };
+
       perSystem =
         { pkgs, system, ... }:
         let
+          stalwart = pkgs.callPackage ./nix/package.nix {
+            rustPlatform = mkRustPlatform pkgs;
+          };
+          stalwart-fast = stalwart.override { optimize = false; };
+
+          # The deployed image reports its commit (fork feature, see built_info
+          # in crates/common/src/manager/boot.rs). Only here: a commit
+          # changes this derivation, so the other outputs leave it out.
+          gitRev = inputs.self.rev or inputs.self.dirtyRev or null;
+
           # Pinned to match the CI images (Dockerfile / Dockerfile.build).
           rustToolchain = pkgs.rust-bin.stable."1.98.0".default.override {
             extensions = [
@@ -31,9 +67,8 @@
           };
 
           # Feature set of the image Cloud Build deploys to dev and prod
-          # (Dockerfile). The kagi-email local dev build (kagi-email/flake.nix,
-          # overlays.default -> stalwart.cargoBuildFeatures) uses the same set;
-          # keep all three in sync.
+          # (Dockerfile, and the `features` default in nix/package.nix, which
+          # kagi-email consumes through overlays.default); keep them in sync.
           kagiFeatures = "postgres s3 redis nats enterprise";
 
           # Feature set upstream CI builds for the release binaries (ci.yml).
@@ -43,6 +78,17 @@
           _module.args.pkgs = import inputs.nixpkgs {
             inherit system;
             overlays = [ inputs.rust-overlay.overlays.default ];
+            config.allowUnfreePredicate = allowStalwart;
+          };
+
+          packages = {
+            inherit stalwart stalwart-fast;
+            default = stalwart;
+          }
+          // pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
+            container = pkgs.callPackage ./nix/container.nix {
+              stalwart = stalwart.override { inherit gitRev; };
+            };
           };
 
           devShells.default = pkgs.mkShell {

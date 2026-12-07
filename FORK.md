@@ -49,3 +49,13 @@ Our custom build looks like:
 ```bash
 cargo build --release -p stalwart --no-default-features --features "postgres s3 redis nats enterprise"
 ```
+
+The same build is packaged with Nix in `nix/package.nix` (a plain `callPackage` derivation; `flake.nix` wires it up):
+
+```bash
+nix build .#stalwart                                     # release profile (fat LTO), as deployed
+nix build .#stalwart-fast                                # LTO off, for local runs
+nix build .#container && ./result | docker load          # deployment image (dockerTools.streamLayeredImage)
+```
+
+kagi-email consumes the package through `overlays.default`. Files a build needs must be tracked: a file that is new in the jj working copy is invisible to the flake until it is in a parent commit.
