@@ -11,9 +11,10 @@ use crate::{
         query::RegistryQueryFilters,
     },
 };
+use common::config::telemetry::LogFiles;
 use jiff::Timestamp;
 use jmap_proto::types::state::State;
-use memchr::memrchr;
+use memchr::{memmem, memrchr};
 use registry::{
     jmap::IntoValue,
     schema::{enums::TracingLevel, prelude::Property, structs::Log},
@@ -21,11 +22,12 @@ use registry::{
 };
 use std::{
     borrow::Cow,
-    fs::{self, File},
+    fs::File,
     io::{self, BufRead, BufReader, Read, Seek, SeekFrom},
-    path::Path,
+    mem,
+    str::FromStr,
 };
-use store::ahash::AHashMap;
+use store::{ahash::AHashMap, registry::RegistryFilterOp};
 use tokio::sync::oneshot;
 use trc::EventType;
 use types::id::Id;
@@ -33,7 +35,7 @@ use types::id::Id;
 pub(crate) async fn log_get(
     mut get: RegistryGetResponse<'_>,
 ) -> trc::Result<RegistryGetResponse<'_>> {
-    let Some(path) = get.server.core.metrics.log_path.clone() else {
+    let Some(files) = get.server.core.metrics.log_files.clone() else {
         return Err(trc::JmapEvent::InvalidArguments
             .into_err()
             .details("No log tracers configured on the server"));
@@ -46,7 +48,7 @@ pub(crate) async fn log_get(
         let limit = get.server.core.jmap.get_max_objects;
         let (tx, rx) = oneshot::channel();
         tokio::task::spawn_blocking(move || {
-            let _ = tx.send(read_log_entries(path, ids, limit));
+            let _ = tx.send(read_log_entries(&files, ids, limit));
         });
 
         rx.await
@@ -73,23 +75,50 @@ pub(crate) async fn log_get(
 pub(crate) async fn log_query(
     mut req: RegistryQueryResponse<'_>,
 ) -> trc::Result<QueryResponseBuilder> {
-    let Some(path) = req.server.core.metrics.log_path.clone() else {
+    let Some(files) = req.server.core.metrics.log_files.clone() else {
         return Err(trc::JmapEvent::InvalidArguments
             .into_err()
             .details("No log tracers configured on the server"));
     };
 
-    let mut filter = None;
+    let mut filter = LogFilter::default();
 
     req.request
-        .extract_filters(|property, _, value| match property {
-            Property::Text => {
-                if let serde_json::Value::String(due) = value {
-                    filter = Some(due);
-                    true
-                } else {
-                    false
+        .extract_filters(|property, op, value| match (property, value) {
+            (Property::Text, serde_json::Value::String(text)) => {
+                filter.text = Some(text);
+                true
+            }
+            (Property::Level, serde_json::Value::String(level)) => {
+                filter.level = TracingLevel::parse(&level);
+                filter.level.is_some()
+            }
+            (Property::Event, serde_json::Value::String(mut event)) => {
+                if event.ends_with('.') {
+                    event.pop();
                 }
+                if event.is_empty() {
+                    return false;
+                }
+                filter.event = Some(event);
+                true
+            }
+            (Property::Timestamp, serde_json::Value::String(timestamp)) => {
+                let Ok(timestamp) = UTCDateTime::from_str(&timestamp) else {
+                    return false;
+                };
+                let timestamp = timestamp.timestamp();
+                let (from, to) = match op {
+                    RegistryFilterOp::Equal => (timestamp, timestamp),
+                    RegistryFilterOp::GreaterThan => (timestamp.saturating_add(1), i64::MAX),
+                    RegistryFilterOp::GreaterEqualThan => (timestamp, i64::MAX),
+                    RegistryFilterOp::LowerThan => (i64::MIN, timestamp.saturating_sub(1)),
+                    RegistryFilterOp::LowerEqualThan => (i64::MIN, timestamp),
+                    _ => return false,
+                };
+                filter.from = filter.from.max(from);
+                filter.to = filter.to.min(to);
+                filter.from <= filter.to
             }
             _ => false,
         })?;
@@ -119,7 +148,7 @@ pub(crate) async fn log_query(
     let (tx, rx) = oneshot::channel();
 
     tokio::task::spawn_blocking(move || {
-        let _ = tx.send(read_log_offsets(path, filter.as_deref(), anchor, limit));
+        let _ = tx.send(read_log_offsets(&files, &filter, anchor, limit));
     });
 
     // Build response
@@ -148,45 +177,153 @@ pub(crate) async fn log_query(
     Ok(response)
 }
 
+const OUT_OF_ORDER_SECS: i64 = 60;
+
+struct LogFilter {
+    text: Option<String>,
+    level: Option<TracingLevel>,
+    event: Option<String>,
+    from: i64,
+    to: i64,
+}
+
+struct HeaderFilter<'x> {
+    level: Option<TracingLevel>,
+    event: Option<&'x str>,
+    from: i64,
+    older_than: i64,
+    to: i64,
+}
+
+enum LogLine {
+    Continuation,
+    Entry,
+    Excluded,
+    Older,
+}
+
+impl Default for LogFilter {
+    fn default() -> Self {
+        Self {
+            text: None,
+            level: None,
+            event: None,
+            from: i64::MIN,
+            to: i64::MAX,
+        }
+    }
+}
+
+impl LogFilter {
+    fn header_filter(&self) -> Option<HeaderFilter<'_>> {
+        (self.level.is_some()
+            || self.event.is_some()
+            || self.from != i64::MIN
+            || self.to != i64::MAX)
+            .then(|| HeaderFilter {
+                level: self.level,
+                event: self.event.as_deref(),
+                from: self.from,
+                older_than: self.from.saturating_sub(OUT_OF_ORDER_SECS),
+                to: self.to,
+            })
+    }
+}
+
+impl HeaderFilter<'_> {
+    fn classify(&self, timestamp: Timestamp, rest: &str) -> LogLine {
+        let timestamp = timestamp.as_second();
+        if timestamp < self.from {
+            return if timestamp < self.older_than {
+                LogLine::Older
+            } else {
+                LogLine::Excluded
+            };
+        }
+        if timestamp > self.to {
+            return LogLine::Excluded;
+        }
+        if self.level.is_none() && self.event.is_none() {
+            return LogLine::Entry;
+        }
+        let Some((level, rest)) = rest.trim_start().split_once(' ') else {
+            return LogLine::Excluded;
+        };
+        if self
+            .level
+            .is_some_and(|expected| !level.eq_ignore_ascii_case(expected.as_str()))
+        {
+            return LogLine::Excluded;
+        }
+        if let Some(prefix) = self.event {
+            let is_match = rest
+                .split_once(" (")
+                .and_then(|(_, rest)| rest.split_once(')'))
+                .and_then(|(event_id, _)| event_id.strip_prefix(prefix))
+                .is_some_and(|suffix| suffix.is_empty() || suffix.starts_with('.'));
+            if !is_match {
+                return LogLine::Excluded;
+            }
+        }
+        LogLine::Entry
+    }
+}
+
 fn read_log_offsets(
-    path: impl AsRef<Path>,
-    filter: Option<&str>,
+    files: &LogFiles,
+    filter: &LogFilter,
     anchor: u64,
     limit: usize,
 ) -> io::Result<Vec<Id>> {
-    let mut logs = fs::read_dir(path)?.collect::<Result<Vec<_>, _>>()?;
-    logs.sort_by_key(|b| std::cmp::Reverse(b.file_name()));
-
+    if limit == 0 {
+        return Ok(Vec::new());
+    }
+    let logs = files.newest_first()?;
     let mut entries = Vec::with_capacity(limit);
+    let finder = filter.text.as_deref().map(memmem::Finder::new);
+    let header_filter = filter.header_filter();
     let mut file_number = 0u64;
     let mut found_anchor = anchor == 0;
     let file_anchor = anchor >> 48;
 
-    'outer: for log in logs.into_iter() {
-        if !log.file_type()?.is_file() {
-            continue;
-        }
-
+    'outer: for log in logs {
         if !found_anchor && file_anchor != file_number {
             file_number += 1;
             continue;
         }
 
-        let file = File::open(log.path())?;
+        let file = File::open(log)?;
         let file_size = file.metadata()?.len();
-        let mut rev_lines = RevLines::new(file);
-        rev_lines.0.init_reader()?;
+        let mut rev_lines = RawRevLines::new(file);
+        rev_lines.init_reader()?;
 
         let mut offset = file_size;
+        let mut continuation_matches = false;
 
         for line in rev_lines {
             let line = line?;
             offset = offset.saturating_sub(line.len() as u64 + 1); // +1 for the newline character
 
-            if !is_log_header(&line) {
+            let line_matches = finder
+                .as_ref()
+                .is_some_and(|finder| finder.find(&line).is_some());
+
+            let kind = match &header_filter {
+                None if is_log_header(&line) => LogLine::Entry,
+                None => LogLine::Continuation,
+                Some(header_filter) => with_log_header(&line, |timestamp, rest| {
+                    header_filter.classify(timestamp, rest)
+                })
+                .unwrap_or(LogLine::Continuation),
+            };
+
+            if matches!(kind, LogLine::Continuation) {
+                continuation_matches |= line_matches;
                 continue;
             }
 
+            let text_matches =
+                finder.is_none() || mem::take(&mut continuation_matches) || line_matches;
             let id = (file_number << 48) | offset;
 
             if !found_anchor {
@@ -194,11 +331,15 @@ fn read_log_offsets(
                 continue;
             }
 
-            if filter.is_none_or(|filter| line.contains(filter)) {
-                entries.push(Id::from(id));
-                if entries.len() == limit {
-                    break 'outer;
+            match kind {
+                LogLine::Entry if text_matches => {
+                    entries.push(Id::from(id));
+                    if entries.len() == limit {
+                        break 'outer;
+                    }
                 }
+                LogLine::Older => break 'outer,
+                _ => {}
             }
         }
 
@@ -209,22 +350,18 @@ fn read_log_offsets(
 }
 
 fn read_log_entries(
-    path: impl AsRef<Path>,
+    files: &LogFiles,
     ids: Option<Vec<Id>>,
     limit: usize,
 ) -> io::Result<Vec<(Id, Log)>> {
-    let path = path.as_ref();
     let ids = if let Some(mut ids) = ids {
         ids.truncate(limit);
         ids
     } else {
-        read_log_offsets(path, None, 0, limit)?
+        read_log_offsets(files, &LogFilter::default(), 0, limit)?
     };
 
-    let mut logs = fs::read_dir(path)?.collect::<Result<Vec<_>, _>>()?;
-
-    // Sort the entries by file name in reverse order.
-    logs.sort_by_key(|b| std::cmp::Reverse(b.file_name()));
+    let logs = files.newest_first()?;
 
     let mut entries = Vec::with_capacity(ids.len());
 
@@ -240,16 +377,12 @@ fn read_log_entries(
             .push(offset);
     }
 
-    let mut file_number = 0u64;
     let mut line = String::with_capacity(256);
+    let mut continuation = Vec::with_capacity(256);
 
-    'outer: for log in logs.into_iter() {
-        if !log.file_type()?.is_file() {
-            continue;
-        }
-
+    'outer: for (file_number, log) in (0u64..).zip(logs) {
         if let Some(offsets) = offset_map.get(&file_number) {
-            let mut reader = BufReader::new(File::open(log.path())?);
+            let mut reader = BufReader::new(File::open(log)?);
 
             for offset in offsets {
                 // seek to the offset and read the line
@@ -257,7 +390,20 @@ fn read_log_entries(
                 line.clear();
                 reader.read_line(&mut line)?;
 
-                if let Some(log) = log_from_line(&line) {
+                if let Some(mut log) = log_from_line(&line) {
+                    while reader.fill_buf()?.first() == Some(&b'\t') {
+                        continuation.clear();
+                        reader.read_until(b'\n', &mut continuation)?;
+                        let key = String::from_utf8_lossy(&continuation);
+                        let key = strip_ansi(&key);
+                        let key = key.trim();
+                        if !key.is_empty() {
+                            if !log.details.is_empty() {
+                                log.details.push_str(", ");
+                            }
+                            log.details.push_str(key);
+                        }
+                    }
                     entries.push((Id::from((file_number << 48) | *offset), log));
 
                     if entries.len() == total_ids {
@@ -266,23 +412,34 @@ fn read_log_entries(
                 }
             }
         }
-
-        file_number += 1;
     }
 
     Ok(entries)
 }
 
-fn is_log_header(line: &str) -> bool {
-    let line = strip_ansi(line);
-    let bytes = line.as_bytes();
-    if bytes.is_empty() || !bytes[0].is_ascii_digit() {
-        return false;
+const ESC_BYTE: u8 = 0x1b;
+
+fn is_log_header(line: &[u8]) -> bool {
+    with_log_header(line, |_, _| ()).is_some()
+}
+
+fn with_log_header<T>(line: &[u8], f: impl FnOnce(Timestamp, &str) -> T) -> Option<T> {
+    if !line
+        .first()
+        .is_some_and(|byte| byte.is_ascii_digit() || *byte == ESC_BYTE)
+    {
+        return None;
     }
-    let Some((timestamp, _)) = line.split_once(' ') else {
-        return false;
-    };
-    timestamp.parse::<Timestamp>().is_ok()
+    let line = std::str::from_utf8(line).ok()?;
+    let line = strip_ansi(line);
+    let (timestamp, rest) = line.split_once(' ')?;
+    if !timestamp.starts_with(|c: char| c.is_ascii_digit()) {
+        return None;
+    }
+    timestamp
+        .parse::<Timestamp>()
+        .ok()
+        .map(|timestamp| f(timestamp, rest))
 }
 
 fn log_from_line(line: &str) -> Option<Log> {
@@ -480,38 +637,6 @@ impl<R: Read + Seek> Iterator for RawRevLines<R> {
 
     fn next(&mut self) -> Option<io::Result<Vec<u8>>> {
         self.next_line().transpose()
-    }
-}
-
-pub struct RevLines<R>(RawRevLines<R>);
-
-impl<R: Read + Seek> RevLines<R> {
-    /// Create a new `RawRevLines` struct from a Reader.
-    /// Internal buffering for iteration will default to 4096 bytes at a time.
-    pub fn new(reader: R) -> RevLines<R> {
-        RevLines(RawRevLines::new(reader))
-    }
-
-    /// Create a new `RawRevLines` struct from a Reader`.
-    /// Internal buffering for iteration will use `cap` bytes at a time.
-    pub fn with_capacity(cap: usize, reader: R) -> RevLines<R> {
-        RevLines(RawRevLines::with_capacity(cap, reader))
-    }
-}
-
-impl<R: Read + Seek> Iterator for RevLines<R> {
-    type Item = Result<String, std::io::Error>;
-
-    fn next(&mut self) -> Option<Result<String, std::io::Error>> {
-        let line = match self.0.next_line().transpose()? {
-            Ok(line) => line,
-            Err(error) => return Some(Err(error)),
-        };
-
-        Some(
-            String::from_utf8(line)
-                .map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidData, "Invalid UTF-8")),
-        )
     }
 }
 

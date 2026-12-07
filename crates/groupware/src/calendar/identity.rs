@@ -5,7 +5,8 @@
  */
 
 use super::{
-    ParticipantIdentities, ParticipantIdentityChange, ParticipantIdentityChangeType,
+    ArchivedParticipantIdentities, ParticipantIdentities, ParticipantIdentity,
+    ParticipantIdentityChange, ParticipantIdentityChangeType,
     participants::ArchivedParticipantEntry,
 };
 use calcard::icalendar::{
@@ -297,6 +298,28 @@ impl OwnerRoleJsprop for ArchivedICalendarEntry {
     }
 }
 
+pub(crate) trait OwnerRoleEntry {
+    fn owner_participant_id(&self) -> Option<&str>;
+
+    fn sets_participant_owner_role(&self) -> bool;
+}
+
+impl OwnerRoleEntry for ICalendarEntry {
+    fn owner_participant_id(&self) -> Option<&str> {
+        if !self.sets_owner_role(EVENT_OWNER_PATH) {
+            return None;
+        }
+        self.parameter(&ICalendarParameterName::Jsptr)
+            .and_then(|pointer| pointer.as_text())
+            .map(|pointer| pointer.strip_prefix('/').unwrap_or(pointer))
+            .and_then(|pointer| pointer.split('/').nth(1))
+    }
+
+    fn sets_participant_owner_role(&self) -> bool {
+        self.sets_owner_role(PARTICIPANT_OWNER_PATH)
+    }
+}
+
 fn jsprop_sets_owner_role(pointer: &str, value: &str, path: &[OwnerPathItem]) -> bool {
     let Some(OwnerPathItem::Key(first)) = path.first() else {
         return false;
@@ -360,7 +383,65 @@ struct PendingIdentityChange {
     last: ParticipantIdentityChangeType,
 }
 
+impl ArchivedParticipantIdentities {
+    pub fn has_stale_addresses(&self, allowed: &CalendarAddresses) -> bool {
+        self.identities
+            .iter()
+            .any(|identity| !allowed.contains(&identity.calendar_address))
+    }
+}
+
 impl ParticipantIdentities {
+    pub fn remove_stale_addresses(
+        &mut self,
+        allowed: &CalendarAddresses,
+        addresses: &[String],
+    ) -> bool {
+        let stale = self
+            .identities
+            .iter()
+            .filter(|identity| !allowed.contains(&identity.calendar_address))
+            .map(|identity| identity.id)
+            .collect::<Vec<_>>();
+        let Some(&max_stale_id) = stale.iter().max() else {
+            return false;
+        };
+
+        self.begin_changes();
+        self.identities
+            .retain(|identity| !stale.contains(&identity.id));
+        for &id in &stale {
+            self.record_change(id, ParticipantIdentityChangeType::Destroyed);
+        }
+
+        let mut created = false;
+        if self.identities.is_empty() {
+            created = true;
+            for (id, email) in (max_stale_id.saturating_add(1)..).zip(addresses) {
+                self.identities.push(ParticipantIdentity {
+                    id,
+                    name: None,
+                    calendar_address: format!("{MAILTO_SCHEME}:{email}"),
+                });
+                self.record_change(id, ParticipantIdentityChangeType::Created);
+            }
+        }
+
+        if !self
+            .identities
+            .iter()
+            .any(|identity| identity.id == self.default)
+            && let Some(first_id) = self.identities.first().map(|identity| identity.id)
+        {
+            self.default = first_id;
+            if !created {
+                self.record_change(first_id, ParticipantIdentityChangeType::Updated);
+            }
+        }
+
+        true
+    }
+
     pub fn begin_changes(&mut self) {
         self.change_id += 1;
     }

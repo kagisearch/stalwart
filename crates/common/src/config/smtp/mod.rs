@@ -6,6 +6,7 @@
 
 pub mod auth;
 pub mod delivery_hooks;
+pub mod oauth;
 pub mod queue;
 pub mod report;
 pub mod resolver;

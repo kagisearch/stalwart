@@ -19,6 +19,7 @@ pub mod map;
 pub mod memory;
 pub mod outbound;
 pub mod runtime;
+pub mod signal;
 pub mod snowflake;
 pub mod template;
 pub mod text;
@@ -41,6 +42,11 @@ pub trait HttpLimitResponse: Sync + Send {
         self,
         limit: usize,
     ) -> impl std::future::Future<Output = reqwest::Result<Option<Vec<u8>>>> + Send;
+
+    fn bytes_prefix(
+        self,
+        limit: usize,
+    ) -> impl std::future::Future<Output = reqwest::Result<Vec<u8>>> + Send;
 }
 
 impl HttpLimitResponse for Response {
@@ -64,6 +70,23 @@ impl HttpLimitResponse for Response {
         }
 
         Ok(Some(bytes))
+    }
+
+    async fn bytes_prefix(self, limit: usize) -> reqwest::Result<Vec<u8>> {
+        let mut bytes = Vec::with_capacity(std::cmp::min(limit, 1024));
+        let mut stream = self.bytes_stream();
+
+        while let Some(chunk) = stream.next().await {
+            let chunk = chunk?;
+            let remaining = limit - bytes.len();
+            if let Some(head) = chunk.get(..remaining) {
+                bytes.extend_from_slice(head);
+                break;
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+
+        Ok(bytes)
     }
 }
 
@@ -125,38 +148,6 @@ pub fn exit_failed() -> ! {
         std::thread::sleep(STARTUP_ERROR_LOG_GRACE);
     }
     runtime::exit(1)
-}
-
-pub async fn wait_for_shutdown() {
-    #[cfg(not(target_env = "msvc"))]
-    let signal = {
-        use tokio::signal::unix::{SignalKind, signal};
-
-        let mut h_term = signal(SignalKind::terminate()).failed("start signal handler");
-        let mut h_int = signal(SignalKind::interrupt()).failed("start signal handler");
-
-        tokio::select! {
-            _ = h_term.recv() => "SIGTERM",
-            _ = h_int.recv() => "SIGINT",
-        }
-    };
-
-    #[cfg(target_env = "msvc")]
-    let signal = {
-        match tokio::signal::ctrl_c().await {
-            Ok(()) => "SIGINT",
-            Err(err) => {
-                trc::event!(
-                    Server(trc::ServerEvent::ThreadError),
-                    Details = "Unable to listen for shutdown signal",
-                    Reason = err.to_compact_string(),
-                );
-                "Error"
-            }
-        }
-    };
-
-    trc::event!(Server(trc::ServerEvent::Shutdown), CausedBy = signal);
 }
 
 pub trait DomainPart {
@@ -260,8 +251,48 @@ impl<T: AsRef<[u8]>> HexEncode for T {
 
 static NIL_CHAR: char = char::from_u32(0).unwrap();
 
+pub fn is_same_organizational_domain(a: &str, b: &str) -> bool {
+    let a = ascii_lowercase(a);
+    let b = ascii_lowercase(b);
+    psl::domain_str(&a).unwrap_or(&a) == psl::domain_str(&b).unwrap_or(&b)
+}
+
+fn ascii_lowercase(value: &str) -> Cow<'_, str> {
+    if value.bytes().any(|ch| ch.is_ascii_uppercase()) {
+        Cow::Owned(value.to_ascii_lowercase())
+    } else {
+        Cow::Borrowed(value)
+    }
+}
+
+const MAX_ADDRESS_LEN: usize = 256;
+const MAX_DOMAIN_LEN: usize = 255;
+const MAX_LABEL_LEN: usize = 63;
+
 // Basic email sanitizer
 pub fn sanitize_email(email: &str) -> Option<String> {
+    sanitize_address(email, is_valid_domain)
+}
+
+pub fn sanitize_envelope_address(address: &str) -> Option<String> {
+    sanitize_address(address, is_valid_envelope_domain)
+        .filter(|address| address.len() <= MAX_ADDRESS_LEN)
+}
+
+fn is_valid_envelope_domain(domain: &str) -> bool {
+    domain.len() <= MAX_DOMAIN_LEN
+        && domain.split('.').all(|label| {
+            (1..=MAX_LABEL_LEN).contains(&label.len())
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+        })
+        && match domain.rsplit_once('.') {
+            Some((_, tld)) => !tld.bytes().all(|byte| byte.is_ascii_digit()),
+            None => is_valid_domain(domain),
+        }
+}
+
+fn sanitize_address(email: &str, domain_is_valid: fn(&str) -> bool) -> Option<String> {
     let mut result = String::with_capacity(email.len());
     let mut last_ch = NIL_CHAR;
     let mut chars = email.chars();
@@ -350,10 +381,10 @@ pub fn sanitize_email(email: &str) -> Option<String> {
     }
 
     if domain_is_ascii {
-        is_valid_domain(&result[domain_start..]).then_some(result)
+        domain_is_valid(&result[domain_start..]).then_some(result)
     } else {
         let domain = idna::domain_to_ascii(&result[domain_start..]).ok()?;
-        if !is_valid_domain(&domain) {
+        if !domain_is_valid(&domain) {
             return None;
         }
         result.truncate(domain_start);
@@ -438,10 +469,15 @@ pub fn sanitize_domain(domain: &str) -> Option<String> {
 }
 
 pub fn is_valid_domain(domain: &str) -> bool {
-    const RESERVED_TLDS: &[&str] = &[
+    let tld = domain.rsplit_once('.').map_or(domain, |(_, tld)| tld);
+    hashify::set!(
+        tld.as_bytes(),
         "test",
+        "example",
+        "invalid",
         "localhost",
         "local",
+        "alt",
         "internal",
         "lan",
         "home",
@@ -449,12 +485,8 @@ pub fn is_valid_domain(domain: &str) -> bool {
         "intranet",
         "private",
         "localdomain",
-    ];
-    (domain.contains('.') && psl::suffix(domain.as_bytes()).is_some_and(|s| s.typ().is_some()))
-        || RESERVED_TLDS.contains(&domain)
-        || domain
-            .rsplit_once('.')
-            .is_some_and(|(_, tld)| RESERVED_TLDS.contains(&tld))
+        "dn42",
+    ) || (domain.contains('.') && psl::suffix(domain.as_bytes()).is_some_and(|s| s.typ().is_some()))
 }
 
 pub fn error_chain(err: &(dyn std::error::Error + 'static)) -> String {

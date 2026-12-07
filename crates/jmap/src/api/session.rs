@@ -72,10 +72,12 @@ impl JmapAccount for Server {
                     || !matches!(
                         capability,
                         Capability::Submission
+                            | Capability::Mdn
                             | Capability::VacationResponse
                             | Capability::Sieve
                             | Capability::Quota
                             | Capability::EmailPush
+                            | Capability::Stalwart
                     )
             })
             .collect::<CapabilityIds>();
@@ -85,12 +87,22 @@ impl JmapAccount for Server {
             .copied()
             .filter(move |capability| capability_ids.contains(*capability))
             .filter_map(move |capability| {
+                let create_permission = match capability {
+                    Capability::Mail => Some(Permission::JmapMailboxCreate),
+                    Capability::Contacts => Some(Permission::JmapAddressBookCreate),
+                    Capability::Calendars => Some(Permission::JmapCalendarCreate),
+                    Capability::FileNode => Some(Permission::JmapFileNodeCreate),
+                    _ => None,
+                };
+                let may_create = is_owner
+                    && create_permission
+                        .is_none_or(|permission| access_token.has_permission(permission));
                 let capabilities = match base_capabilities.account.get(&capability) {
                     Some(Capabilities::Metadata(metadata)) => Capabilities::Metadata(
                         metadata.to_account_capabilities(capability_ids, supports_private)?,
                     ),
                     Some(capabilities) => {
-                        capabilities.to_account_capabilities(current_user_principal_id, is_owner)
+                        capabilities.to_account_capabilities(current_user_principal_id, may_create)
                     }
                     None => Capabilities::Empty(EmptyCapabilities::default()),
                 };
@@ -189,7 +201,9 @@ impl AccountCapabilities for AccessToken {
                     Capability::Mail | Capability::MailShare | Capability::EmailPush => {
                         Permission::JmapEmailGet
                     }
-                    Capability::Submission => Permission::JmapEmailSubmissionCreate,
+                    Capability::Submission | Capability::Mdn => {
+                        Permission::JmapEmailSubmissionCreate
+                    }
                     Capability::VacationResponse => Permission::JmapVacationResponseGet,
                     Capability::Contacts => Permission::JmapContactCardGet,
                     Capability::ContactsParse => Permission::JmapContactCardParse,
@@ -239,7 +253,8 @@ pub fn capability_scopes(capability: Capability) -> OAuthScopes {
         | Capability::VacationResponse
         | Capability::Sieve
         | Capability::MailShare
-        | Capability::EmailPush => OAuthScopes::MAIL,
+        | Capability::EmailPush
+        | Capability::Mdn => OAuthScopes::MAIL,
         Capability::Contacts | Capability::ContactsParse => OAuthScopes::CONTACTS,
         Capability::Calendars | Capability::CalendarsParse | Capability::PrincipalsAvailability => {
             OAuthScopes::CALENDARS

@@ -1,6 +1,6 @@
 [package]
 name = "http"
-version = "1.0.3"
+version = "1.2.4"
 edition = "2024"
 
 [dependencies]
@@ -13,7 +13,8 @@ email = { path = "../email" }
 smtp = { path = "../smtp" }
 jmap = { path = "../jmap" }
 dav = { path = "../dav" }
-scim = { path = "../scim" }
+exchange = { path = "../exchange", optional = true }
+scim = { path = "../scim", optional = true }
 groupware = { path = "../groupware" }
 http_proto = { path = "../http-proto" }
 jmap_proto = { path = "../jmap-proto" }
@@ -21,11 +22,11 @@ types = { path = "../types" }
 directory = { path =  "../directory" }
 services = { path =  "../services" }
 registry = { path =  "../registry" }
-mail-parser = { version = "1.0", features = ["full_encoding"] } 
+mail-parser = { version = "1.0.4", features = ["full_encoding"] } 
 mail-builder = { version = "2.0" }
-mail-auth = { version = "0.15.1", features = ["generate", "arc"] }
-tokio = { version = "1.54", features = ["rt"] }
-hyper = { version = "1.12.0", features = ["server", "http1", "http2"] }
+mail-auth = { version = "0.17.0", features = ["generate", "arc"] }
+tokio = { version = "1.54", features = ["rt", "time"] }
+hyper = { version = "1.13.0", features = ["server", "http1", "http2"] }
 hyper-util = { version = "0.1.21", features = ["tokio"] }
 http-body-util = "0.1.5"
 async-stream = "0.3.6"
@@ -35,18 +36,20 @@ encodify = "1.0"
 sha2 = "0.11"
 rkyv.workspace = true
 form-data = { version = "0.6.0", features = ["sync"], default-features = false }
-mime = "0.3.17"
+mime = "0.3.18"
 percent-encoding = "2.3.2"
 hashify = { version = "0.3" }
 compact_str = "0.10.0"
+xxhash-rust = { version = "0.8.21", features = ["xxh3"] }
 
 [dev-dependencies]
 flate2 = "1.1"
 jmap-tools = { path = "../jmap-tools" }
 
 [features]
+exchange = ["dep:exchange", "common/exchange"]
 dev_mode = []
-enterprise = ["scim/enterprise", "store/enterprise", "common/enterprise", "utils/enterprise", "trc/enterprise", "email/enterprise", "smtp/enterprise", "jmap/enterprise", "dav/enterprise", "groupware/enterprise", "http_proto/enterprise", "jmap_proto/enterprise", "directory/enterprise", "services/enterprise", "registry/enterprise"]
+enterprise = ["dep:scim", "scim/enterprise", "store/enterprise", "common/enterprise", "utils/enterprise", "trc/enterprise", "email/enterprise", "smtp/enterprise", "jmap/enterprise", "dav/enterprise", "exchange?/enterprise", "groupware/enterprise", "http_proto/enterprise", "jmap_proto/enterprise", "directory/enterprise", "services/enterprise", "registry/enterprise"]
 
 [lints]
 workspace = true

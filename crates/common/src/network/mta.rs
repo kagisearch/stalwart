@@ -6,7 +6,9 @@
 
 use crate::{
     Server,
-    auth::{DOMAIN_FLAG_RELAY, DOMAIN_FLAG_SUB_ADDRESSING, EmailAddressRef, EmailCache},
+    auth::{
+        DOMAIN_FLAG_RELAY, DOMAIN_FLAG_SUB_ADDRESSING, DomainCache, EmailAddressRef, EmailCache,
+    },
     config::{
         mailstore::spamfilter::SpamClassifier,
         smtp::{
@@ -19,13 +21,13 @@ use crate::{
     },
     expr::{Bump, Variable, functions::ResolveVariable},
     manager::SPAM_CLASSIFIER_KEY,
-    network::RcptResolution,
+    network::{RcptResolution, masked::MaskedAddress},
 };
 use ahash::AHashSet;
 use compact_str::{CompactString, ToCompactString};
 use directory::Recipient;
 use mail_auth::IpLookupStrategy;
-use registry::schema::enums::ExpressionVariable;
+use registry::schema::{enums::ExpressionVariable, structs::MaskedEmail};
 use sieve::Sieve;
 use std::{
     borrow::Cow,
@@ -37,20 +39,54 @@ use store::{
     write::{Archive, ArchiveBytes, QueueClass, ValueClass},
 };
 use trc::{AddContext, SpamEvent};
+use types::id::Id;
 use utils::DomainPart;
 
-// SPDX-SnippetBegin
-// SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
-// SPDX-License-Identifier: LicenseRef-SEL
-#[cfg(feature = "enterprise")]
-use registry::schema::structs::MaskedEmail;
-#[cfg(feature = "enterprise")]
-use store::write::now;
-#[cfg(feature = "enterprise")]
-use types::id::Id;
-// SPDX-SnippetEnd
-
 impl Server {
+    pub(crate) async fn resolve_sub_address<'x>(
+        &self,
+        domain: &DomainCache,
+        local_part: &'x str,
+        session_id: u64,
+    ) -> Cow<'x, str> {
+        if domain.flags & DOMAIN_FLAG_SUB_ADDRESSING == 0 {
+            Cow::Borrowed(local_part)
+        } else if let Some(sub_addressing) = &domain.sub_addressing_custom {
+            let mut arena = Bump::new();
+            Box::pin(self.eval_if::<String, _>(
+                sub_addressing,
+                &AddressResolver(local_part),
+                &mut arena,
+                session_id,
+            ))
+            .await
+            .map_or(Cow::Borrowed(local_part), Cow::Owned)
+        } else {
+            Cow::Borrowed(
+                local_part
+                    .split_once('+')
+                    .map_or(local_part, |(base, _)| base),
+            )
+        }
+    }
+
+    pub async fn sub_address_base(
+        &self,
+        address: &str,
+        session_id: u64,
+    ) -> trc::Result<Option<String>> {
+        let Some((local_part, domain_part)) = address.rsplit_once('@') else {
+            return Ok(None);
+        };
+        let Some(domain) = self.domain(domain_part).await? else {
+            return Ok(None);
+        };
+        let base = self
+            .resolve_sub_address(&domain, local_part, session_id)
+            .await;
+        Ok((base != local_part).then(|| format!("{base}@{domain_part}")))
+    }
+
     pub async fn rcpt_resolve(
         &self,
         rcpt: &str,
@@ -67,35 +103,11 @@ impl Server {
 
         // Sub-addressing resolution
         let local_part_orig = local_part;
-        let mut local_part = Cow::Borrowed(local_part);
-        if domain.flags & DOMAIN_FLAG_SUB_ADDRESSING != 0 {
-            if let Some(sub_addressing) = &domain.sub_addressing_custom {
-                // Custom sub-addressing resolution
-                let mut arena = Bump::new();
-                if let Some(result) = self
-                    .eval_if::<String, _>(
-                        sub_addressing,
-                        &AddressResolver(local_part.as_ref()),
-                        &mut arena,
-                        session_id,
-                    )
-                    .await
-                {
-                    local_part = Cow::Owned(result);
-                }
-            } else if let Some((new_local_part, _)) = rcpt.split_once('+') {
-                local_part = Cow::Borrowed(new_local_part);
-            }
-        }
+        let local_part = self
+            .resolve_sub_address(&domain, local_part, session_id)
+            .await;
 
-        // SPDX-SnippetBegin
-        // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
-        // SPDX-License-Identifier: LicenseRef-SEL
-
-        #[cfg(feature = "enterprise")]
-        if self.is_enterprise_edition()
-            && let Cow::Borrowed(addr) = &local_part
-            && let Some(masked_id) = crate::enterprise::masked::MaskedAddress::parse(addr)
+        if let Some(masked_id) = MaskedAddress::parse(local_part.as_ref())
             && let Some(masked_entry) = self
                 .registry()
                 .object::<MaskedEmail>(Id::new(masked_id))
@@ -103,10 +115,7 @@ impl Server {
                 .caused_by(trc::location!())?
         {
             // Masked email resolution
-            return if masked_entry.enable
-                && masked_entry
-                    .expires_at
-                    .is_none_or(|at| at.timestamp() > now() as i64)
+            return if MaskedAddress::is_deliverable(&masked_entry, local_part.as_ref(), &domain)
                 && let Some(account) = self
                     .try_account(masked_entry.account_id.document_id())
                     .await
@@ -121,7 +130,6 @@ impl Server {
                 Ok(RcptResolution::UnknownRecipient)
             };
         }
-        // SPDX-SnippetEnd
 
         // Obtain external directory, if configured
         let directory = self
@@ -191,10 +199,12 @@ impl Server {
                 }
                 EmailCache::MailingList(id) => {
                     if let Some(list) = self.try_list(id).await? {
-                        return Ok(RcptResolution::Expand(
-                            self.expand_nested_lists(id, list.recipients.clone())
-                                .await?,
-                        ));
+                        let members = self
+                            .expand_nested_lists(id, list.recipients.clone())
+                            .await?;
+                        if !members.is_empty() {
+                            return Ok(RcptResolution::Expand(members));
+                        }
                     } else {
                         self.inner
                             .cache

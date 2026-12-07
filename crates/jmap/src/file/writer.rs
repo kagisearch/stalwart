@@ -24,9 +24,15 @@ use common::{
         file::FileNodeAccess,
         grants::{AclGrantLookup, ShareUpdate},
     },
-    storage::dav::{FILE_KIND_SYMLINK, MAX_FILE_NODE_DEPTH},
+    storage::{
+        dav::{FILE_KIND_SYMLINK, MAX_FILE_NODE_DEPTH},
+        index::UniqueClaim,
+    },
 };
-use groupware::{DestroyArchive, file::FileNode};
+use groupware::{
+    DestroyArchive,
+    file::{FileNode, FileNodeRole, index::name_claim},
+};
 use jmap_proto::{
     error::set::SetError,
     object::file_node::{self, FileNodeProperty, FileNodeValue, OnExists},
@@ -108,9 +114,12 @@ pub(super) struct FileNodeWriter<'x> {
     logged_subtrees: Vec<u32>,
     cached_heights: AHashMap<u32, usize>,
     rename_suffixes: AHashMap<(ParentRef, String), u32>,
+    roles: Option<Vec<(u8, NodeRef)>>,
     quota: FileNodeQuota,
     created: usize,
     destroyed_counts: ObjectCounts,
+    vacated: AHashMap<ParentRef, Vec<(&'x str, u32)>>,
+    released: AHashSet<u32>,
 }
 
 impl NodeRef {
@@ -163,9 +172,12 @@ impl<'x> FileNodeWriter<'x> {
             logged_subtrees: Vec::new(),
             cached_heights: AHashMap::new(),
             rename_suffixes: AHashMap::new(),
+            roles: None,
             quota: FileNodeQuota::unlimited(),
             created: 0,
             destroyed_counts: ObjectCounts::default(),
+            vacated: AHashMap::new(),
+            released: AHashSet::new(),
         }
     }
 
@@ -365,6 +377,7 @@ impl<'x> FileNodeWriter<'x> {
             }
             let (ids, deferred) = subtrees.remove(&document_id).unwrap_or_default();
             self.mark_destroyed(&ids);
+            self.vacate(document_id);
             groups.push(DestroyGroup {
                 id,
                 path: self.vanished_href(document_id),
@@ -428,6 +441,11 @@ impl<'x> FileNodeWriter<'x> {
             {
                 kept.insert(root_id);
                 failed.push((group.id, SetError::node_has_children()));
+                if self.released.contains(&root_id)
+                    && let Some(claim) = self.stored_name_claim(root_id)
+                {
+                    claim.claim_by(self.file_node_batch(), root_id);
+                }
                 continue;
             }
             if group.ids.len() > 1 {
@@ -519,6 +537,56 @@ impl<'x> FileNodeWriter<'x> {
             ));
         }
         Ok(Placement::Ready)
+    }
+
+    pub fn validate_role(
+        &mut self,
+        claimant: NodeRef,
+        role: FileNodeRole,
+        unprocessed: Option<&AHashSet<NodeRef>>,
+    ) -> Result<Placement, SetError<FileNodeProperty>> {
+        let role_id = role.id();
+        self.load_roles();
+        let holder = self.roles.iter().flatten().find_map(|(id, holder)| {
+            (*id == role_id
+                && *holder != claimant
+                && !matches!(holder, NodeRef::Node(document_id) if self.destroyed.contains(document_id)))
+            .then_some(*holder)
+        });
+        match holder {
+            None => Ok(Placement::Ready),
+            Some(holder)
+                if unprocessed.is_some_and(|unprocessed| unprocessed.contains(&holder)) =>
+            {
+                Ok(Placement::Deferred)
+            }
+            Some(_) => Err(invalid(
+                FileNodeProperty::Role,
+                "Another Directory in this account already has this role.",
+            )),
+        }
+    }
+
+    pub fn register_role(&mut self, holder: NodeRef, role: Option<FileNodeRole>) {
+        let roles = self.load_roles();
+        roles
+            .retain(|(id, current)| *current != holder && role.is_none_or(|role| *id != role.id()));
+        if let Some(role) = role {
+            roles.push((role.id(), holder));
+        }
+    }
+
+    fn load_roles(&mut self) -> &mut Vec<(u8, NodeRef)> {
+        let cache = self.cache;
+        self.roles.get_or_insert_with(|| {
+            cache
+                .containers()
+                .filter_map(|resource| {
+                    let role = resource.file_role();
+                    (role != 0).then(|| (role, NodeRef::Node(resource.document_id())))
+                })
+                .collect()
+        })
     }
 
     pub fn can_add_to(&self, parent: ParentRef) -> bool {
@@ -1067,6 +1135,7 @@ impl<'x> FileNodeWriter<'x> {
             names.remove(fold_name(name, self.options.case_insensitive).as_ref());
         }
         self.mark_destroyed(&ids);
+        self.vacate(holder_id);
         self.implicit_destroys.push(DestroyGroup {
             id: Id::from(holder_id),
             path: self.vanished_href(holder_id),
@@ -1075,6 +1144,51 @@ impl<'x> FileNodeWriter<'x> {
             requires_empty: false,
         });
         Ok(())
+    }
+
+    pub fn release_name(&mut self, document_id: u32, parent: ParentRef, name: &str) {
+        name_claim(name, parent.as_stored()).release_by(self.file_node_batch(), document_id);
+    }
+
+    pub fn release_vacated(&mut self, parent: ParentRef, name: &str) {
+        let Some(holders) = self.vacated.get_mut(&parent) else {
+            return;
+        };
+        let Some(position) = holders.iter().position(|(vacated, _)| *vacated == name) else {
+            return;
+        };
+        let (_, holder_id) = holders.swap_remove(position);
+        self.released.insert(holder_id);
+        self.release_name(holder_id, parent, name);
+    }
+
+    fn vacate(&mut self, document_id: u32) {
+        if let Some(resource) = self.cache.resources.find_any(document_id)
+            && let Some(name) = resource.container_name()
+        {
+            self.vacated
+                .entry(
+                    resource
+                        .parent_id()
+                        .map_or(ParentRef::Root, ParentRef::Node),
+                )
+                .or_default()
+                .push((name, document_id));
+        }
+    }
+
+    fn stored_name_claim(&self, document_id: u32) -> Option<UniqueClaim> {
+        let resource = self.cache.resources.find_any(document_id)?;
+        Some(name_claim(
+            resource.container_name()?,
+            resource.parent_id().map_or(0, |parent_id| parent_id + 1),
+        ))
+    }
+
+    fn file_node_batch(&mut self) -> &mut BatchBuilder {
+        self.batch
+            .with_account_id(self.account_id)
+            .with_collection(Collection::FileNode)
     }
 
     fn may_delete(&self, document_id: u32) -> bool {

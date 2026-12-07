@@ -13,6 +13,8 @@ use crate::{
 // SPDX-License-Identifier: LicenseRef-SEL
 #[cfg(feature = "enterprise")]
 use crate::index_queue::reindex::reindex_telemetry;
+#[cfg(feature = "enterprise")]
+use store::BlobStore;
 // SPDX-SnippetEnd
 use common::{
     KV_ACME, KV_GREYLIST, KV_LOCK_DAV, KV_LOCK_QUEUE_MESSAGE, KV_LOCK_TASK, KV_OAUTH,
@@ -29,6 +31,8 @@ use email::{
     },
     sieve::SieveScript,
 };
+#[cfg(feature = "exchange")]
+use exchange::ExchangeCleanup;
 use groupware::{
     calendar::{Calendar, CalendarEvent, CalendarEventNotification},
     contact::{AddressBook, ContactCard},
@@ -38,7 +42,7 @@ use registry::{
     schema::{
         enums::{StorageQuota, TaskAccountMaintenanceType, TaskStoreMaintenanceType},
         prelude::{Object, ObjectInner, ObjectType, Property},
-        structs::{Task, TaskAccountMaintenance, TaskStatus, TaskStoreMaintenance},
+        structs::{DataRetention, Task, TaskAccountMaintenance, TaskStatus, TaskStoreMaintenance},
     },
     types::EnumImpl,
 };
@@ -52,10 +56,15 @@ use smtp::reporting::index::ExternalReportIndex;
 use std::time::Instant;
 use store::{
     ValueKey,
+    backup::BackupParams,
     rand::{self},
     registry::{RegistryFilter, RegistryQuery},
     roaring::RoaringBitmap,
-    write::{Archive, ArchiveBytes, BatchBuilder, RegistryClass, ValueClass, now},
+    write::{
+        Archive, ArchiveBytes, BatchBuilder, RegistryClass, ValueClass,
+        blob_codec::{BlobEncryption, BlobOpts},
+        now,
+    },
 };
 use trc::{AddContext, StoreEvent};
 use types::{
@@ -214,6 +223,20 @@ async fn store_maintenance(server: &Server, task: &TaskStoreMaintenance) -> trc:
         TaskStoreMaintenanceType::ReindexTelemetry => {
             reindex_telemetry(server).await?;
         }
+        #[cfg(feature = "enterprise")]
+        TaskStoreMaintenanceType::RepairBlobMirror => {
+            if let BlobStore::Mirrored(mirror) = server.blob_store() {
+                let started = Instant::now();
+                let repaired = mirror.repair().await.caused_by(trc::location!())?;
+                if repaired > 0 {
+                    trc::event!(
+                        Store(StoreEvent::BlobMirrorRepair),
+                        Total = repaired,
+                        Elapsed = started.elapsed()
+                    );
+                }
+            }
+        }
         // SPDX-SnippetEnd
         TaskStoreMaintenanceType::PurgeData => {
             // Delete expired external reports
@@ -351,6 +374,46 @@ async fn store_maintenance(server: &Server, task: &TaskStoreMaintenance) -> trc:
                 }
             }
         }
+        TaskStoreMaintenanceType::Backup => {
+            let retention = server
+                .registry()
+                .get(ObjectType::DataRetention.singleton())
+                .await
+                .caused_by(trc::location!())?
+                .map(DataRetention::from)
+                .unwrap_or_default();
+            let encryption = match retention.backup_encryption_key {
+                Some(key_id) => u32::try_from(key_id.id())
+                    .ok()
+                    .and_then(|id| server.core.blob.keys.get(id))
+                    .map(|key| BlobEncryption::Key(key.clone()))
+                    .ok_or_else(|| {
+                        trc::StoreEvent::NotConfigured
+                            .into_err()
+                            .details("The backup encryption key is not available")
+                    })?,
+                None => BlobEncryption::None,
+            };
+            let params = BackupParams {
+                target: retention.backup_target,
+                opts: BlobOpts::new(retention.backup_compression, encryption),
+                verify: retention.backup_verify.into(),
+            };
+            let started = Instant::now();
+            let info = server
+                .store()
+                .backup(params)
+                .await
+                .caused_by(trc::location!())?;
+
+            trc::event!(
+                Store(StoreEvent::DataStoreBackedUp),
+                Name = info.name,
+                Size = info.size,
+                Total = info.stored,
+                Elapsed = started.elapsed()
+            );
+        }
         TaskStoreMaintenanceType::RemoveGreylist
         | TaskStoreMaintenanceType::RemoveLockQueueMessage
         | TaskStoreMaintenanceType::RemoveLockTask
@@ -421,6 +484,12 @@ async fn account_maintenance(
     match task.maintenance_type {
         TaskAccountMaintenanceType::Purge => {
             server.purge_account(task.account_id.document_id()).await?;
+            #[cfg(feature = "exchange")]
+            if server.core.exchange.enabled {
+                server
+                    .purge_exchange_account(task.account_id.document_id())
+                    .await?;
+            }
         }
         TaskAccountMaintenanceType::Reindex => {
             reindex_account(server, task.account_id.document_id()).await?;

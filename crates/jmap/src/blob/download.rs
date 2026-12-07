@@ -14,10 +14,17 @@ use email::cache::email::MessageCacheAccess;
 use email::cache::mailbox::MailboxCacheAccess;
 use email::message::metadata::MetadataRow;
 use groupware::cache::GroupwareCache;
+use http_proto::range::{ByteRange, ContentRange};
 use hyper::body::Bytes;
 use registry::schema::enums::Permission;
-use std::future::Future;
+use std::{future::Future, ops::Range};
 use store::{ValueKey, write::ValueClass};
+// SPDX-SnippetBegin
+// SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+// SPDX-License-Identifier: LicenseRef-SEL
+#[cfg(feature = "enterprise")]
+use smtp::queue::{Message, spool::SmtpSpool};
+// SPDX-SnippetEnd
 use trc::AddContext;
 use types::acl::Acl;
 use types::blob::{BlobClass, BlobId};
@@ -35,6 +42,17 @@ pub enum BlobContents {
         headers: Vec<u8>,
         body_offset: usize,
         blob: FetchedBlob,
+    },
+}
+
+pub enum RangedContents {
+    Partial {
+        prefix: Option<Bytes>,
+        body: Bytes,
+        range: ContentRange,
+    },
+    Unsatisfiable {
+        total: u64,
     },
 }
 
@@ -150,6 +168,13 @@ pub trait BlobDownload: Sync + Send {
         access_token: &AccessToken,
     ) -> impl Future<Output = trc::Result<Option<BlobContents>>> + Send;
 
+    fn blob_contents_range(
+        &self,
+        blob_id: &BlobId,
+        access_token: &AccessToken,
+        range: ByteRange,
+    ) -> impl Future<Output = trc::Result<Option<RangedContents>>> + Send;
+
     fn has_access_blob(
         &self,
         blob_id: &BlobId,
@@ -170,6 +195,12 @@ pub trait BlobDownload: Sync + Send {
         blob_id: &BlobId,
         size: Option<u64>,
         metadata: EmailMetadata,
+    ) -> impl Future<Output = trc::Result<Option<BlobContents>>> + Send;
+
+    fn read_blob_contents(
+        &self,
+        blob_id: &BlobId,
+        size: Option<u64>,
     ) -> impl Future<Output = trc::Result<Option<BlobContents>>> + Send;
 }
 
@@ -263,6 +294,57 @@ impl BlobDownload for Server {
         }
 
         Ok(Some(BlobContents::Plain(blob)))
+    }
+
+    async fn blob_contents_range(
+        &self,
+        blob_id: &BlobId,
+        access_token: &AccessToken,
+        range: ByteRange,
+    ) -> trc::Result<Option<RangedContents>> {
+        let BlobAccess::Allowed { size } = self.has_access_blob(blob_id, access_token).await?
+        else {
+            return Ok(None);
+        };
+
+        if let Some(total) = size.filter(|_| is_stored_verbatim(blob_id)) {
+            let Some(resolved) = range.resolve(total) else {
+                return Ok(Some(RangedContents::Unsatisfiable { total }));
+            };
+            let start = resolved.start;
+            let length = resolved.end - resolved.start;
+            match self
+                .fetch_blob(&blob_id.hash, usize_range(resolved), size)
+                .await
+                .caused_by(trc::location!())?
+            {
+                Some(bytes) if bytes.len() as u64 == length => {
+                    return Ok(Some(RangedContents::Partial {
+                        prefix: None,
+                        body: bytes.into(),
+                        range: ContentRange { start, total },
+                    }));
+                }
+                Some(_) => {}
+                None => return Ok(None),
+            }
+        }
+
+        let Some(contents) = self.read_blob_contents(blob_id, size).await? else {
+            return Ok(None);
+        };
+        let (prefix, body) = contents.into_http_parts()?;
+        let total = (prefix.as_ref().map_or(0, Bytes::len) + body.len()) as u64;
+        let Some(resolved) = range.resolve(total) else {
+            return Ok(Some(RangedContents::Unsatisfiable { total }));
+        };
+        let start = resolved.start;
+        let (prefix, body) = slice_http_parts(prefix, body, usize_range(resolved));
+        Ok(Some(RangedContents::Partial {
+            prefix,
+            body,
+            range: ContentRange { start, total },
+        }))
     }
 
     async fn has_access_blob(
@@ -369,6 +451,10 @@ impl BlobDownload for Server {
             }
             BlobClass::Reserved { account_id, .. } => access_token.is_member(*account_id),
             BlobClass::Embedded { .. } => false,
+            BlobClass::Queued { queue_id } => {
+                access_token.has_permission(Permission::SysQueuedMessageGet)
+                    && is_queued_blob_visible(self, access_token, *queue_id).await?
+            }
         };
 
         Ok(if allowed {
@@ -379,6 +465,79 @@ impl BlobDownload for Server {
             BlobAccess::Denied
         })
     }
+
+    async fn read_blob_contents(
+        &self,
+        blob_id: &BlobId,
+        size: Option<u64>,
+    ) -> trc::Result<Option<BlobContents>> {
+        // FORK: one implementation, shared with the batched Blob/get path
+        self.blob_contents_allowed(blob_id, size, EmailMetadata::Fetch)
+            .await
+    }
+}
+
+fn is_stored_verbatim(blob_id: &BlobId) -> bool {
+    blob_id.section.is_none()
+        && match &blob_id.class {
+            BlobClass::Linked { collection, .. } => *collection != Collection::Email as u8,
+            BlobClass::Reserved { .. } | BlobClass::Queued { .. } => true,
+            BlobClass::Embedded { .. } => false,
+        }
+}
+
+fn usize_range(range: Range<u64>) -> Range<usize> {
+    usize::try_from(range.start).unwrap_or(usize::MAX)
+        ..usize::try_from(range.end).unwrap_or(usize::MAX)
+}
+
+fn slice_http_parts(
+    prefix: Option<Bytes>,
+    body: Bytes,
+    range: Range<usize>,
+) -> (Option<Bytes>, Bytes) {
+    let prefix_len = prefix.as_ref().map_or(0, Bytes::len);
+    let prefix = prefix
+        .filter(|_| range.start < prefix_len)
+        .map(|prefix| prefix.slice(range.start..range.end.min(prefix_len)));
+    let body_end = range.end.saturating_sub(prefix_len).min(body.len());
+    let body_start = range.start.saturating_sub(prefix_len).min(body_end);
+    (prefix, body.slice(body_start..body_end))
+}
+
+// SPDX-SnippetBegin
+// SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+// SPDX-License-Identifier: LicenseRef-SEL
+#[cfg(feature = "enterprise")]
+async fn is_queued_blob_visible(
+    server: &Server,
+    access_token: &AccessToken,
+    queue_id: u64,
+) -> trc::Result<bool> {
+    let Some(tenant_id) = access_token.tenant_id() else {
+        return Ok(true);
+    };
+    match server
+        .read_message_archive(queue_id)
+        .await
+        .caused_by(trc::location!())?
+    {
+        Some(archive) => Ok(archive
+            .unarchive::<Message>()
+            .caused_by(trc::location!())?
+            .has_tenant(tenant_id)),
+        None => Ok(false),
+    }
+}
+// SPDX-SnippetEnd
+
+#[cfg(not(feature = "enterprise"))]
+async fn is_queued_blob_visible(
+    _server: &Server,
+    _access_token: &AccessToken,
+    _queue_id: u64,
+) -> trc::Result<bool> {
+    Ok(true)
 }
 
 pub(crate) fn is_shared_item_readable(
@@ -390,3 +549,8 @@ pub(crate) fn is_shared_item_readable(
         .iter()
         .any(|name| resources.has_access_to_container(access_token, name.parent_id, Acl::ReadItems))
 }
+
+#[cfg(all(test, stalwart_tests))]
+#[rustfmt::skip]
+#[path = "../../../../../stalwart-tests/unit/jmap/src/blob/download/tests.rs"]
+mod tests;

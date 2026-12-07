@@ -10,18 +10,24 @@ use encodify::{base64::STANDARD, pem};
 use jiff::{Timestamp, fmt::strtime, tz::TimeZone};
 use mail_auth::crypto::{Ed25519Key, MlDsa44Key};
 use mail_auth::dkim::generate::DkimKeyPair;
-use registry::schema::enums::DkimSignatureType;
+use registry::schema::enums::{DkimRsaKeySize, DkimSignatureType};
 use registry::schema::structs::DkimSignature;
-use rsa::pkcs1::{DecodeRsaPublicKey, der::Document};
+use rsa::{PublicKey as RsaPublicKey, pkcs1::DecodeRsaPublicKey, pkcs8::EncodePublicKey};
 use store::rand::distr::Alphanumeric;
 use store::rand::{self, RngExt};
 
 pub async fn generate_dkim_private_key(
     key_type: DkimSignatureType,
+    rsa_key_size: DkimRsaKeySize,
 ) -> trc::Result<Result<String, String>> {
+    let rsa_bits = match rsa_key_size {
+        DkimRsaKeySize::Rsa2048 => 2048,
+        DkimRsaKeySize::Rsa3072 => 3072,
+        DkimRsaKeySize::Rsa4096 => 4096,
+    };
     let private_key = tokio::task::spawn_blocking(move || match key_type {
         DkimSignatureType::Dkim1RsaSha256 | DkimSignatureType::Dkim2RsaSha256 => {
-            DkimKeyPair::generate_rsa(2048).map(|key| (key, "RSA PRIVATE KEY"))
+            DkimKeyPair::generate_rsa(rsa_bits).map(|key| (key, "RSA PRIVATE KEY"))
         }
         DkimSignatureType::Dkim1Ed25519Sha256 | DkimSignatureType::Dkim2Ed25519Sha256 => {
             DkimKeyPair::generate_ed25519().map(|key| (key, "PRIVATE KEY"))
@@ -53,11 +59,14 @@ pub async fn generate_dkim_public_key(key: &DkimSignature) -> trc::Result<String
         DkimSignature::Dkim1RsaSha256(_) | DkimSignature::Dkim2RsaSha256(_) => {
             rsa_key_parse(pem.as_bytes())
                 .and_then(|pk| {
-                    Document::from_pkcs1_der(&pk.public_key()).map_err(|err| {
-                        trc::EventType::Dkim(trc::DkimEvent::BuildError)
-                            .into_err()
-                            .reason(err)
-                    })
+                    RsaPublicKey::from_pkcs1_der(&pk.public_key())
+                        .map_err(|err| err.to_string())
+                        .and_then(|key| key.to_public_key_der().map_err(|err| err.to_string()))
+                        .map_err(|err| {
+                            trc::EventType::Dkim(trc::DkimEvent::BuildError)
+                                .into_err()
+                                .reason(err)
+                        })
                 })
                 .map(|pk| STANDARD.encode(pk.as_bytes()))
         }
@@ -142,7 +151,7 @@ pub fn generate_dkim_selector(
     template: &str,
     sig_type: DkimSignatureType,
 ) -> Result<String, String> {
-    let now = Timestamp::now().to_zoned(TimeZone::UTC);
+    let now = Timestamp::now().to_zoned_datetime(TimeZone::UTC);
     let mut result = Vec::with_capacity(template.len());
     let mut chars = template.as_bytes();
 

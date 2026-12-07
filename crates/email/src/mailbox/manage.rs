@@ -6,9 +6,9 @@
 
 use super::*;
 use crate::cache::{MessageCacheFetch, mailbox::MailboxCacheAccess};
-use common::{Server, storage::index::ObjectIndexBuilder};
+use common::{MessageStoreCache, Server, storage::index::ObjectIndexBuilder};
 use registry::schema::enums::StorageQuota;
-use std::future::Future;
+use std::{future::Future, sync::Arc};
 use store::write::BatchBuilder;
 use trc::AddContext;
 use types::collection::Collection;
@@ -23,6 +23,13 @@ pub trait MailboxFnc: Sync + Send {
         &self,
         account_id: u32,
         path: &str,
+    ) -> impl Future<Output = trc::Result<Option<u32>>> + Send;
+
+    fn create_mailbox_path(
+        &self,
+        account_id: u32,
+        path: &str,
+        cache: Arc<MessageStoreCache>,
     ) -> impl Future<Output = trc::Result<Option<u32>>> + Send;
 }
 
@@ -84,7 +91,24 @@ impl MailboxFnc for Server {
             .get_cached_messages(account_id)
             .await
             .caused_by(trc::location!())?;
+        match self.create_mailbox_path(account_id, path, cache).await {
+            Err(err) if err.is_assertion_failure() => {
+                let cache = self
+                    .get_current_messages(account_id)
+                    .await
+                    .caused_by(trc::location!())?;
+                self.create_mailbox_path(account_id, path, cache).await
+            }
+            result => result,
+        }
+    }
 
+    async fn create_mailbox_path(
+        &self,
+        account_id: u32,
+        path: &str,
+        cache: Arc<MessageStoreCache>,
+    ) -> trc::Result<Option<u32>> {
         let mut next_parent_id = 0;
         let mut create_paths = Vec::with_capacity(2);
 
@@ -109,7 +133,7 @@ impl MailboxFnc for Server {
         if !create_paths.is_empty() {
             if create_paths
                 .iter()
-                .any(|name| self.core.email.is_mailbox_name_too_long(name))
+                .any(|name| self.core.email.validate_mailbox_name(name).is_err())
             {
                 return Ok(None);
             }

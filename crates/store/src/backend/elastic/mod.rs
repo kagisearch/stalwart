@@ -12,6 +12,8 @@ use serde_json::{Value, json};
 pub mod main;
 pub mod search;
 
+const KEYWORD_IGNORE_ABOVE: u32 = 8191;
+
 pub struct ElasticSearchStore {
     client: Client,
     url: String,
@@ -44,6 +46,23 @@ pub struct Hit {
 }
 
 #[derive(Debug, Deserialize)]
+pub struct BulkResponse {
+    pub errors: bool,
+    #[serde(default)]
+    pub items: Vec<BulkItem>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct BulkItem {
+    pub index: Option<BulkItemResult>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct BulkItemResult {
+    pub error: Option<Value>,
+}
+
+#[derive(Debug, Deserialize)]
 pub struct DeleteByQueryResponse {
     pub deleted: u64,
 }
@@ -66,7 +85,8 @@ impl SearchField {
               "type": "text",
               "fields": {
                 "keyword": {
-                  "type": "keyword"
+                  "type": "keyword",
+                  "ignore_above": KEYWORD_IGNORE_ABOVE
                 }
               }
             }),
@@ -82,7 +102,8 @@ impl SearchField {
                   "type": "text",
                   "fields": {
                     "keyword": {
-                      "type": "keyword"
+                      "type": "keyword",
+                      "ignore_above": KEYWORD_IGNORE_ABOVE
                     }
                   }
                 })

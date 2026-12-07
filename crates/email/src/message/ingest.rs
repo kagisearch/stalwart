@@ -23,10 +23,10 @@ use common::{
 use compact_str::{CompactString, ToCompactString};
 use crypto::Protection;
 use groupware::{
-    calendar::itip::{ItipIngest, ItipIngestError},
+    calendar::itip::{ItipIngest, ItipIngestError, ItipOrigin},
     scheduling::{ItipError, ItipMessages},
 };
-use mail_parser::{Message, MessageParser, thread_name};
+use mail_parser::{HeaderName, Message, MessageParser, MessagePart, thread_name};
 use recheck::PendingThread;
 use registry::{
     schema::{
@@ -94,6 +94,12 @@ pub struct PendingEmail {
     start_time: Instant,
 }
 
+impl PendingEmail {
+    pub fn document_id(&self) -> PendingId {
+        PendingId::Slot(self.document_slot)
+    }
+}
+
 pub struct IngestEmail<'x> {
     pub raw_message: &'x [u8],
     pub blob_hash: Option<&'x BlobHash>,
@@ -114,8 +120,6 @@ pub struct IngestEmail<'x> {
 pub enum IngestSource<'x> {
     Smtp {
         deliver_to: &'x str,
-        /// FORK: the address the message was sent to, when the server rewrote
-        /// the recipient into `deliver_to`. `None` when they are the same.
         original_to: Option<&'x str>,
         envelope_from: &'x str,
         sender_authentication: SenderAuthentication,
@@ -362,7 +366,11 @@ impl EmailIngest for Server {
 
         // Skip duplicate messages for SMTP ingestion
         if !thread_result.duplicate_ids.is_empty()
-            && params.source.is_smtp()
+            && let IngestSource::Smtp {
+                envelope_from,
+                sender_authentication,
+                ..
+            } = params.source
             && Box::pin(checks::has_duplicate_in(
                 self,
                 account_id,
@@ -371,6 +379,11 @@ impl EmailIngest for Server {
             ))
             .await
             .caused_by(trc::location!())?
+            && !(sender_authentication == SenderAuthentication::Submission
+                && matches!(
+                    self.account_id_from_email(envelope_from, false).await,
+                    Ok(Some(id)) if id == account_id
+                ))
         {
             trc::event!(
                 MessageIngest(MessageIngestEvent::Duplicate),
@@ -402,19 +415,39 @@ impl EmailIngest for Server {
                 sender_authentication,
                 mut is_spam,
             } => {
+                if !message.headers().contains(HeaderName::ReturnPath) {
+                    extra_headers.push(HeaderId::RETURN_PATH, &format!("<{envelope_from}>"));
+                }
+
                 // Add delivered to header
                 if self.core.smtp.session.data.add_delivered_to {
-                    // FORK: record the address the sender used as well
-                    extra_headers.push(
-                        HeaderId::X_ORIGINAL_TO,
-                        original_to.unwrap_or(deliver_to),
-                    );
+                    if let Some(original_to) = original_to {
+                        extra_headers.push(HeaderId::X_ORIGINAL_TO, original_to);
+                    }
                     extra_headers.push(HeaderId::DELIVERED_TO, deliver_to);
                 }
+
+                let mut itip_sender = None;
+                let resolve_itip_sender = || {
+                    if sender_authentication == SenderAuthentication::Submission {
+                        sanitize_email(envelope_from)
+                    } else {
+                        message
+                            .from()
+                            .and_then(|s| s.first())
+                            .and_then(|s| s.address())
+                            .and_then(sanitize_email)
+                    }
+                };
 
                 // Spam training on confirmed false positives
                 if self.core.spam.enabled {
                     let mut overridden = None;
+                    if is_spam && params.keywords.contains(&Keyword::NotJunk) {
+                        is_spam = false;
+                        overridden = Some("trusted-sender");
+                    }
+
                     // If the message is classified as spam, check whether the
                     // sender address is present in the user's address book.
                     if is_spam
@@ -475,14 +508,40 @@ impl EmailIngest for Server {
                         overridden = Some("trusted-reply");
                     }
 
+                    if is_spam
+                        && self.core.spam.trusted_reply
+                        && self.core.groupware.itip_enabled
+                        && sender_authentication.is_authenticated()
+                        && params
+                            .access_token
+                            .has_permission(Permission::CalendarSchedulingReceive)
+                        && let Some(itip_message) = message
+                            .root()
+                            .parts()
+                            .find(|part| is_itip_part(part))
+                            .and_then(|part| part.text())
+                        && itip_message.len() < self.core.groupware.itip_inbound_max_ical_size
+                        && let Some(sender) = itip_sender.get_or_insert_with(resolve_itip_sender)
+                        && Box::pin(self.itip_updates_known_event(
+                            account_id,
+                            sender,
+                            deliver_to,
+                            &itip_message,
+                        ))
+                        .await?
+                    {
+                        is_spam = false;
+                        overridden = Some("calendar-update");
+                    }
+
                     // FORK: a $Junk keyword, set by the Sieve script or a
                     // delivery hook, is final. The checks above only flip
                     // spam to ham, so they are undone here rather than
-                    // letting a contact or a trusted reply override an
-                    // explicit junk verdict, and no ham sample is trained
-                    // from it. $NotJunk needs nothing: the delivery hook entry
-                    // point hands it in as ham and nothing above flips ham to
-                    // spam.
+                    // letting a contact, a trusted reply or a calendar update
+                    // override an explicit junk verdict, and no ham sample is
+                    // trained from it. $NotJunk needs nothing: the delivery
+                    // hook entry point hands it in as ham and nothing above
+                    // flips ham to spam.
                     if !is_spam && params.keywords.contains(&Keyword::Junk) {
                         is_spam = true;
                         train_spam = None;
@@ -515,28 +574,22 @@ impl EmailIngest for Server {
                         .has_permission(Permission::CalendarSchedulingReceive)
                 {
                     let mut account_info = None;
-                    let mut sender = None;
-                    for part in message.root().parts() {
-                        if part.content_type().is_some_and(|ct| {
-                            ct.ctype().eq_ignore_ascii_case("text")
-                                && ct
-                                    .subtype()
-                                    .is_some_and(|st| st.eq_ignore_ascii_case("calendar"))
-                                && ct.has_attribute("method")
-                        }) && let Some(itip_message) = part.text()
-                        {
+                    let itip_origin = if sender_authentication == SenderAuthentication::Submission {
+                        ItipOrigin::Submission
+                    } else {
+                        ItipOrigin::Delivery
+                    };
+                    for part in message
+                        .root()
+                        .parts()
+                        .filter(|part| is_itip_part(part))
+                        .take(MAX_ITIP_PARTS)
+                    {
+                        if let Some(itip_message) = part.text() {
                             if itip_message.len() < self.core.groupware.itip_inbound_max_ical_size {
-                                if let Some(sender) = sender.get_or_insert_with(|| {
-                                    if sender_authentication == SenderAuthentication::Submission {
-                                        sanitize_email(envelope_from)
-                                    } else {
-                                        message
-                                            .from()
-                                            .and_then(|s| s.first())
-                                            .and_then(|s| s.address())
-                                            .and_then(sanitize_email)
-                                    }
-                                }) {
+                                if let Some(sender) =
+                                    itip_sender.get_or_insert_with(resolve_itip_sender)
+                                {
                                     let account_info = match &account_info {
                                         Some(account_info) => account_info,
                                         None => account_info.insert(
@@ -548,6 +601,7 @@ impl EmailIngest for Server {
                                     match Box::pin(self.itip_ingest(
                                         account_info,
                                         sender,
+                                        itip_origin,
                                         deliver_to,
                                         &itip_message,
                                     ))
@@ -986,6 +1040,7 @@ impl EmailIngest for Server {
             SpanId = session_id,
             AccountId = account_id,
             DocumentId = document_id,
+            Id = CompactString::new(Id::from_parts(thread_id, document_id).text().as_str()),
             MailboxId = mailbox_ids
                 .iter()
                 .map(|mailbox_id| trc::Value::from(*mailbox_id))
@@ -1334,6 +1389,17 @@ impl From<ThreadInfo<'_>> for SizedSetValue {
 }
 
 const THREAD_SCAN_WINDOW: usize = 256;
+const MAX_ITIP_PARTS: usize = 4;
+
+fn is_itip_part(part: &MessagePart<'_>) -> bool {
+    part.content_type().is_some_and(|ct| {
+        ct.ctype().eq_ignore_ascii_case("text")
+            && ct
+                .subtype()
+                .is_some_and(|st| st.eq_ignore_ascii_case("calendar"))
+            && ct.has_attribute("method")
+    })
+}
 
 pub struct ThreadMerge {
     entries: AHashMap<u32, Vec<u32>>,
@@ -1366,6 +1432,10 @@ impl ThreadMerge {
 
     pub fn thread_groups(&self) -> impl Iterator<Item = (&u32, &Vec<u32>)> {
         self.entries.iter()
+    }
+
+    pub fn lowest_thread_id(&self) -> u32 {
+        self.entries.keys().copied().min().unwrap_or(u32::MAX)
     }
 
     pub fn merge_thread_id(&self) -> u32 {

@@ -334,6 +334,19 @@ permission_scopes!(
         SysSpamTrainingSampleCreate,
         SysSpamTrainingSampleDestroy,
         SysSpamTrainingSampleQuery,
+        SysMailRuleGet,
+        SysMailRuleCreate,
+        SysMailRuleUpdate,
+        SysMailRuleDestroy,
+        SysMailRuleQuery,
+        SysBlockedSenderGet,
+        SysBlockedSenderCreate,
+        SysBlockedSenderDestroy,
+        SysBlockedSenderQuery,
+        SysSafeSenderGet,
+        SysSafeSenderCreate,
+        SysSafeSenderDestroy,
+        SysSafeSenderQuery,
     ],
     OAuthScopes::CALENDARS => [
         CalendarAlarmsSend,
@@ -479,6 +492,11 @@ permission_scopes!(
         SysApiKeyUpdate,
         SysApiKeyDestroy,
         SysApiKeyQuery,
+        SysPasskeyGet,
+        SysPasskeyCreate,
+        SysPasskeyUpdate,
+        SysPasskeyDestroy,
+        SysPasskeyQuery,
         SysOAuthGrantGet,
         SysOAuthGrantDestroy,
         SysOAuthGrantQuery,
@@ -486,24 +504,19 @@ permission_scopes!(
     OAuthScopes::SETTINGS => [
         SysAccountSettingsGet,
         SysAccountSettingsUpdate,
+        SysCalendarSettingsGet,
+        SysCalendarSettingsUpdate,
         SysPublicKeyGet,
         SysPublicKeyCreate,
         SysPublicKeyUpdate,
         SysPublicKeyDestroy,
         SysPublicKeyQuery,
-    ],
-    // SPDX-SnippetBegin
-    // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
-    // SPDX-License-Identifier: LicenseRef-SEL
-    #[cfg(feature = "enterprise")]
-    OAuthScopes::SETTINGS => [
         SysMaskedEmailGet,
         SysMaskedEmailCreate,
         SysMaskedEmailUpdate,
         SysMaskedEmailDestroy,
         SysMaskedEmailQuery,
     ],
-    // SPDX-SnippetEnd
 );
 
 const fn insert_scoped(

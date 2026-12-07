@@ -13,8 +13,9 @@ use crate::{
         Number,
         grammar::{AddressPart, Comparator, MatchType},
     },
-    runtime::{RuntimeError, handler::Handler},
+    runtime::{RuntimeError, handler::Handler, tests::test_header::InvalidHeaderNames},
 };
+use ahash::AHashSet;
 use mail_parser::{
     AddressList, HeaderForm, HeaderValue, Mailbox, parse_address_detail_part, parse_address_domain,
     parse_address_local_part, parse_address_user_part,
@@ -29,7 +30,9 @@ impl<'x> Context<'x> {
         handler: &mut H,
     ) -> Result<TestResult, RuntimeError> {
         let key_list = self.eval_keys(script, test.key_list)?;
-        let header_list = self.parse_header_names(script, test.header_list)?;
+        let header_list = self
+            .parse_header_names(script, test.header_list, InvalidHeaderNames::Skip)?
+            .unwrap_or_default();
         let address_part = AddressPart::from_code(test.address_part);
         let comparator = Comparator::from_code(test.comparator);
         let match_type = test.match_type.match_type();
@@ -139,6 +142,7 @@ impl<'x> Context<'x> {
             }
             MatchType::List => {
                 let mut values: Vec<&str> = Vec::new();
+                let mut seen: AHashSet<&str> = AHashSet::new();
                 let mut meter = self.scan_meter(1);
                 self.find_headers(
                     &header_list,
@@ -147,8 +151,10 @@ impl<'x> Context<'x> {
                     &mut meter,
                     |header, _| {
                         self.find_addresses(header, &address_part, |value| {
-                            if !value.is_empty() && !values.contains(&value) {
-                                values.push(self.alloc_str(value));
+                            if !value.is_empty() && !seen.contains(value) {
+                                let value = self.alloc_str(value);
+                                seen.insert(value);
+                                values.push(value);
                             }
                             false
                         })

@@ -5,16 +5,18 @@
  */
 
 use crate::registry::mapping::{ObjectResponse, RegistrySetResponse, ValidationResult};
-use common::network::{dkim::generate_dkim_selector, dns::update::DnsUpdater};
+use common::network::{
+    acme::order::is_within_domain, dkim::generate_dkim_selector, dns::update::DnsUpdater,
+};
 use jmap_proto::error::set::{SetError, SetErrorType};
 use registry::{
     schema::{
         enums::{AcmeChallengeType, DkimSignatureType, DnsRecordType},
         prelude::{ObjectType, Property},
         structs::{
-            AcmeProvider, CertificateManagement, DkimManagement, DkimManagementProperties,
-            DnsManagement, DnsServer, Domain, Task, TaskDnsManagement, TaskDomainManagement,
-            TaskStatus,
+            AcmeProvider, CertificateManagement, CertificateManagementProperties, DkimManagement,
+            DkimManagementProperties, DnsManagement, DnsServer, Domain, Task, TaskDnsManagement,
+            TaskDomainManagement, TaskStatus,
         },
     },
     types::map::Map,
@@ -23,28 +25,15 @@ use std::borrow::Cow;
 use types::id::Id;
 use utils::outbound::{OutboundError, OutboundPolicy};
 
-#[cfg_attr(not(feature = "enterprise"), allow(unused_variables))]
+const MAX_HOSTNAME_LEN: usize = 253;
+const MAX_LABEL_LEN: usize = 63;
+
 pub(crate) async fn validate_domain(
     set: &RegistrySetResponse<'_>,
     domain: &mut Domain,
     old_domain: Option<&Domain>,
-    outbound_policy: OutboundPolicy,
     tasks: &mut Vec<Task>,
 ) -> ValidationResult {
-    // SPDX-SnippetBegin
-    // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
-    // SPDX-License-Identifier: LicenseRef-SEL
-    #[cfg(feature = "enterprise")]
-    if let Some(logo) = &domain.logo
-        && old_domain.is_none_or(|old| old.logo.as_ref() != Some(logo))
-        && let Err(err) = common::enterprise::logo::LogoSource::parse(logo, outbound_policy)
-    {
-        return Ok(Err(SetError::invalid_properties()
-            .with_property(Property::Logo)
-            .with_description(err.as_str())));
-    }
-    // SPDX-SnippetEnd
-
     let response = ObjectResponse::default();
 
     // Validate DKIM selector template
@@ -66,6 +55,33 @@ pub(crate) async fn validate_domain(
         return Ok(Err(SetError::invalid_properties()
             .with_property(Property::SelectorTemplate)
             .with_description(err)));
+    }
+
+    if let CertificateManagement::Automatic(CertificateManagementProperties {
+        subject_alternative_names,
+        ..
+    }) = &domain.certificate_management
+    {
+        let old_names = old_domain
+            .filter(|old| tenant_id(old) == tenant_id(domain))
+            .and_then(|old| match &old.certificate_management {
+                CertificateManagement::Automatic(props) => Some(&props.subject_alternative_names),
+                CertificateManagement::Manual => None,
+            });
+        if let Some(name) = subject_alternative_names.iter().find(|name| {
+            old_names.is_none_or(|old| !old.contains(name)) && !is_issuable_name(name, domain)
+        }) {
+            let scope = if tenant_id(domain).is_some() {
+                "within this domain or its aliases"
+            } else {
+                "under a public suffix"
+            };
+            return Ok(Err(SetError::invalid_properties()
+                .with_property(Property::SubjectAlternativeNames)
+                .with_description(format!(
+                    "{name:?} is not a valid hostname {scope}; names containing a dot are used as written"
+                ))));
+        }
     }
 
     let check_name =
@@ -127,10 +143,38 @@ pub(crate) async fn validate_domain(
         }));
         on_success_renew_certificate
     } else {
+        let mut update_records = Vec::new();
         if will_schedule_dkim {
+            update_records.push(DnsRecordType::Dkim);
+        }
+        if domain.dns_management.publishes(DnsRecordType::Dkim2Policy)
+            && old_domain.is_some_and(|old| {
+                old.dns_management.allows_subdomain_signing()
+                    != domain.dns_management.allows_subdomain_signing()
+                    || !old.dns_management.publishes(DnsRecordType::Dkim2Policy)
+            })
+        {
+            update_records.push(DnsRecordType::Dkim2Policy);
+        }
+        if let DnsManagement::Automatic(new) = &domain.dns_management
+            && let Some(previous) = old_domain
+            && let DnsManagement::Automatic(old) = &previous.dns_management
+        {
+            let target_changed = new.dns_server_id != old.dns_server_id
+                || new.origin.as_deref().unwrap_or(&domain.name)
+                    != old.origin.as_deref().unwrap_or(&previous.name);
+            for &record in new.publish_records.iter() {
+                if (target_changed || !old.publish_records.contains(&record))
+                    && !update_records.contains(&record)
+                {
+                    update_records.push(record);
+                }
+            }
+        }
+        if !update_records.is_empty() {
             tasks.push(Task::DnsManagement(TaskDnsManagement {
                 domain_id: Id::default(),
-                update_records: Map::new(vec![DnsRecordType::Dkim]),
+                update_records: Map::new(update_records),
                 on_success_renew_certificate: false,
                 status: TaskStatus::now(),
             }));
@@ -179,6 +223,48 @@ pub(crate) async fn validate_domain(
     }
 
     Ok(Ok(response))
+}
+
+fn is_issuable_name(name: &str, domain: &Domain) -> bool {
+    if !name.contains('.') {
+        return (name == "*" || is_ldh_label(name))
+            && name.len() + 1 + domain.name.len() <= MAX_HOSTNAME_LEN;
+    }
+    let name = if name.bytes().any(|b| b.is_ascii_uppercase()) {
+        Cow::Owned(name.to_ascii_lowercase())
+    } else {
+        Cow::Borrowed(name)
+    };
+    let hostname = name.strip_prefix("*.").unwrap_or(&name);
+    hostname.len() <= MAX_HOSTNAME_LEN
+        && hostname.split('.').all(is_ldh_label)
+        && (is_within_domain(hostname, &domain.name, domain.aliases.as_slice())
+            || (tenant_id(domain).is_none()
+                && psl::domain(hostname.as_bytes()).is_some_and(|d| d.suffix().typ().is_some())))
+}
+
+// SPDX-SnippetBegin
+// SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+// SPDX-License-Identifier: LicenseRef-SEL
+#[cfg(feature = "enterprise")]
+fn tenant_id(domain: &Domain) -> Option<Id> {
+    domain.member_tenant_id
+}
+// SPDX-SnippetEnd
+
+#[cfg(not(feature = "enterprise"))]
+fn tenant_id(_domain: &Domain) -> Option<Id> {
+    None
+}
+
+fn is_ldh_label(label: &str) -> bool {
+    !label.is_empty()
+        && label.len() <= MAX_LABEL_LEN
+        && !label.starts_with('-')
+        && !label.ends_with('-')
+        && label
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-')
 }
 
 fn publishes_dkim(domain: &Domain) -> bool {
@@ -279,3 +365,8 @@ struct ServiceAccountTokenUri<'x> {
     #[serde(borrow)]
     token_uri: Option<Cow<'x, str>>,
 }
+
+#[cfg(all(test, stalwart_tests))]
+#[rustfmt::skip]
+#[path = "../../../../../../stalwart-tests/unit/jmap/src/registry/mapping/domain/tests.rs"]
+mod tests;

@@ -9,15 +9,17 @@ use std::char;
 use std::slice::Iter;
 use std::str::from_utf8;
 
-use crate::*;
+use crate::{xtext::XText, *};
 
 use super::scan::{
-    MEMCHR_MIN_LEN, TOKEN_UPPER, find_any3, find_any4, find_lf, find_non_atext, preceding_byte,
-    split_at_index,
+    MEMCHR_MIN_LEN, TOKEN_UPPER, find_any3, find_any4, find_lf, find_non_atext, find_quoted_stop,
+    preceding_byte, split_at_index,
 };
 use super::*;
 
 const MAX_ADDRESS_LEN: usize = 256;
+pub const POSTMASTER: &str = "postmaster";
+const POSTMASTER_LEN: usize = POSTMASTER.len();
 const MAX_DOMAIN_LEN: usize = 255;
 const MAX_FUTURE_RELEASE_INTERVAL: usize = 999_999_999;
 const MAX_EXACT_SIZE_DIGITS: u32 = usize::MAX.ilog10();
@@ -63,6 +65,11 @@ impl<'a> Request<Cow<'a, str>> {
                 {
                     if let Some(from) = parser.address()? {
                         if parser.stop_char == b'>' {
+                            let from = if from.eq_ignore_ascii_case(POSTMASTER) {
+                                Cow::Borrowed("")
+                            } else {
+                                from
+                            };
                             return Ok(Request::Mail {
                                 from: parser.mail_from_parameters(from)?,
                             });
@@ -146,6 +153,9 @@ impl<'a> Request<Cow<'a, str>> {
                         mechanism,
                         initial_response,
                     });
+                }
+                if parser.stop_char != LF {
+                    parser.seek_lf()?;
                 }
                 Err(Error::SyntaxError {
                     syntax: "AUTH mechanism [initial-response]",
@@ -381,7 +391,7 @@ impl<'x, 'y> Rfc5321Parser<'x, 'y> {
         loop {
             let slice = self.bytes.as_slice();
             let pos = if in_quote {
-                find_any4(slice, LF, b'"', b'\\', b'\r')
+                find_quoted_stop(slice)
             } else {
                 find_non_atext(slice)
             };
@@ -420,7 +430,11 @@ impl<'x, 'y> Rfc5321Parser<'x, 'y> {
                 | b'|'
                 | b'}'
                 | b'~'
-                | 0x7f..=u8::MAX => {}
+                | 0x80..=u8::MAX => {}
+                0..=0x1f | 0x7f if in_quote => {
+                    self.stop_char = ch;
+                    return Ok(None);
+                }
                 b'.' if !in_quote => {
                     if last_ch == b'.' || last_ch == b'@' || self.len_excluding_current(&value) == 0
                     {
@@ -429,6 +443,10 @@ impl<'x, 'y> Rfc5321Parser<'x, 'y> {
                     }
                 }
                 b'@' if !in_quote => {
+                    if last_ch == b'.' {
+                        self.stop_char = ch;
+                        return Ok(None);
+                    }
                     at_count += 1;
                     lp_len = self.len_excluding_current(&value);
                 }
@@ -438,9 +456,15 @@ impl<'x, 'y> Rfc5321Parser<'x, 'y> {
                     let value = value.data;
 
                     return Ok(match value.len() {
-                        1..=MAX_ADDRESS_LEN if at_count == 1 && lp_len > 0 => Some(value),
-                        10 if at_count == 0 && value.eq_ignore_ascii_case("postmaster") => {
-                            Some("".into())
+                        len @ 1..=MAX_ADDRESS_LEN
+                            if at_count == 1 && lp_len > 0 && len > lp_len + 1 =>
+                        {
+                            Some(value)
+                        }
+                        POSTMASTER_LEN
+                            if at_count == 0 && value.eq_ignore_ascii_case(POSTMASTER) =>
+                        {
+                            Some(value)
                         }
                         0 => Some("".into()),
                         _ => None,
@@ -464,7 +488,10 @@ impl<'x, 'y> Rfc5321Parser<'x, 'y> {
                         let value = value.data;
 
                         let is_valid = value.is_empty()
-                            || value.len() <= MAX_ADDRESS_LEN && at_count == 1 && lp_len > 0;
+                            || value.len() <= MAX_ADDRESS_LEN
+                                && at_count == 1
+                                && lp_len > 0
+                                && value.len() > lp_len + 1;
 
                         return Ok(is_valid.then_some(value));
                     }
@@ -475,9 +502,16 @@ impl<'x, 'y> Rfc5321Parser<'x, 'y> {
                     let value = value.data;
 
                     let is_valid = value.is_empty()
-                        || value.len() <= MAX_ADDRESS_LEN && at_count == 1 && lp_len > 0;
+                        || value.len() <= MAX_ADDRESS_LEN
+                            && at_count == 1
+                            && lp_len > 0
+                            && value.len() > lp_len + 1;
 
                     return Ok(is_valid.then_some(value));
+                }
+                b'"' if !in_quote && at_count > 0 => {
+                    self.stop_char = ch;
+                    return Ok(None);
                 }
                 b'\"' if !in_quote || last_ch != b'\\' => {
                     in_quote = !in_quote;
@@ -1030,7 +1064,10 @@ impl<'x, 'y> Rfc5321Parser<'x, 'y> {
                 }
                 ENVID if self.stop_char == b'=' => {
                     let env_id = self.xtext()?;
-                    if self.stop_char.is_ascii_whitespace() && (1..=100).contains(&env_id.len()) {
+                    if self.stop_char.is_ascii_whitespace()
+                        && (1..=100).contains(&env_id.len())
+                        && XText(&env_id).is_printable()
+                    {
                         params.env_id = env_id.into();
                     } else {
                         self.seek_lf()?;
@@ -1206,6 +1243,7 @@ impl<'x, 'y> Rfc5321Parser<'x, 'y> {
                     let addr = self.xtext()?;
                     if self.stop_char.is_ascii_whitespace()
                         && (1..=MAX_ADDRESS_LEN).contains(&addr.len())
+                        && XText(&addr).is_printable()
                     {
                         params.orcpt = addr.into();
                     } else {

@@ -11,6 +11,7 @@ use crate::outbound::error::ClientError;
 use crate::queue::{Error, MessageWrapper, Recipient, RecipientBlob, Status};
 use crate::queue::{ErrorDetails, HostResponse, UnexpectedResponse};
 use common::Server;
+use common::config::smtp::oauth::RelayAuth;
 use common::config::smtp::queue::ConnectionStrategy;
 use compact_str::CompactString;
 use directory::Credentials;
@@ -18,6 +19,7 @@ use smtp_proto::{
     EXT_CHUNKING, EXT_DSN, EXT_PIPELINING, EXT_REQUIRE_TLS, EXT_SIZE, EXT_SMTP_UTF8, EhloResponse,
     MAIL_REQUIRETLS, MAIL_RET_FULL, MAIL_RET_HDRS, MAIL_SMTPUTF8, RCPT_NOTIFY_DELAY,
     RCPT_NOTIFY_FAILURE, RCPT_NOTIFY_NEVER, RCPT_NOTIFY_SUCCESS, Severity,
+    address::EnvelopeAddress, xtext::XText,
 };
 use std::{fmt::Write, ops::Range, time::Instant};
 use tokio::{
@@ -33,6 +35,7 @@ pub struct SessionParams<'x> {
     pub server: &'x Server,
     pub hostname: &'x str,
     pub credentials: Option<&'x Credentials>,
+    pub relay_auth: Option<&'x RelayAuth>,
     pub capabilities: Option<EhloResponse<String>>,
     pub is_smtp: bool,
     pub local_hostname: &'x str,
@@ -87,6 +90,11 @@ impl MessageWrapper {
         if let Some(credentials) = params.credentials {
             let time = Instant::now();
             if let Err(err) = smtp_client.authenticate(credentials, &capabilities).await {
+                if let (ClientError::AuthenticationFailed(_), Some(relay_auth)) =
+                    (&err, params.relay_auth)
+                {
+                    relay_auth.invalidate(credentials);
+                }
                 trc::event!(
                     Delivery(DeliveryEvent::AuthFailed),
                     SpanId = params.session_id,
@@ -309,6 +317,7 @@ impl MessageWrapper {
                 return;
             }
 
+            smtp_client.timeout = params.conn_strategy.timeout_data;
             if params.is_smtp {
                 // Handle SMTP response
                 match smtp_client
@@ -455,7 +464,11 @@ impl MessageWrapper {
         blob: Option<&RecipientBlob>,
     ) -> String {
         let mut mail_from = String::with_capacity(self.message.return_path.len() + 60);
-        let _ = write!(mail_from, "MAIL FROM:<{}>", self.message.return_path);
+        let _ = write!(
+            mail_from,
+            "MAIL FROM:<{}>",
+            EnvelopeAddress::new(&self.message.return_path)
+        );
         if capabilities.has_capability(EXT_SIZE) {
             let size = blob.map_or(self.message.size, |blob| blob.size);
             let _ = write!(mail_from, " SIZE={size}");
@@ -473,7 +486,7 @@ impl MessageWrapper {
                 mail_from.push_str(" RET=HDRS");
             }
             if let Some(env_id) = &self.message.env_id {
-                let _ = write!(mail_from, " ENVID={env_id}");
+                let _ = write!(mail_from, " ENVID={}", XText(env_id));
             }
         }
 
@@ -507,7 +520,11 @@ impl MessageWrapper {
         rcpt_to: &mut String,
     ) {
         rcpt_to.reserve(rcpt.address().len() + 60);
-        let _ = write!(rcpt_to, "RCPT TO:<{}>", rcpt.address());
+        let _ = write!(
+            rcpt_to,
+            "RCPT TO:<{}>",
+            EnvelopeAddress::new(rcpt.address())
+        );
         if capabilities.has_capability(EXT_DSN) {
             if rcpt.has_flag(RCPT_NOTIFY_SUCCESS | RCPT_NOTIFY_FAILURE | RCPT_NOTIFY_DELAY) {
                 rcpt_to.push_str(" NOTIFY=");

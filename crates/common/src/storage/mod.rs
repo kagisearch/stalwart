@@ -39,7 +39,7 @@ pub mod state;
 pub mod transaction;
 
 #[derive(Debug, Clone)]
-pub struct ObjectQuota([u32; StorageQuota::COUNT - 1]);
+pub struct ObjectQuota([u32; StorageQuota::COUNT]);
 
 // SPDX-SnippetBegin
 // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
@@ -157,13 +157,5 @@ impl Server {
             .await
             .caused_by(trc::location!())
             .map(|_| (pending, due))
-    }
-
-    #[cfg(not(feature = "enterprise"))]
-    pub async fn logo_resource(
-        &self,
-        _: &str,
-    ) -> trc::Result<Option<crate::manager::application::Resource<bytes::Bytes>>> {
-        Ok(None)
     }
 }

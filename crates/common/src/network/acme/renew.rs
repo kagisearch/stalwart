@@ -11,6 +11,12 @@ use crate::{
         AcmeDnsParameters, AcmeError, AcmeResult, ParsedCert, directory::AcmeRequestBuilder,
     },
 };
+// SPDX-SnippetBegin
+// SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+// SPDX-License-Identifier: LicenseRef-SEL
+#[cfg(feature = "enterprise")]
+use crate::network::acme::order::is_within_domain;
+// SPDX-SnippetEnd
 use compact_str::ToCompactString;
 use registry::{
     schema::{
@@ -110,6 +116,21 @@ impl Server {
             &domain.name,
             &cert.subject_alternative_names.into_inner(),
         );
+        // SPDX-SnippetBegin
+        // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+        // SPDX-License-Identifier: LicenseRef-SEL
+        #[cfg(feature = "enterprise")]
+        if domain.member_tenant_id.is_some()
+            && let Some(name) = domains
+                .iter()
+                .find(|name| !is_within_domain(name, &domain.name, domain.aliases.as_slice()))
+        {
+            return Err(AcmeError::Invalid(format!(
+                "Tenant domain {} cannot request a certificate for {name}",
+                domain.name
+            )));
+        }
+        // SPDX-SnippetEnd
 
         if let Some(renew_at) = self
             .acme_certificate_renewal_due(&domains, renew_before, now())
@@ -145,7 +166,10 @@ impl Server {
             ));
         }
         let reuse_key_pem = if reuse_key {
-            match self.acme_certificate_by_domains(&domains).await? {
+            match self
+                .acme_certificate_by_domains(&domains, now() as i64)
+                .await?
+            {
                 Some(certificate) => certificate
                     .private_key
                     .secret()
@@ -161,9 +185,14 @@ impl Server {
             None
         };
         let pem_cert = request
-            .renew(self, domains, reuse_key_pem, dns_parameters)
+            .renew(self, &domains, reuse_key_pem, dns_parameters)
             .await?;
         let parsed_cert = ParsedCert::parse(&pem_cert.certificate)?;
+        if let Some(name) = parsed_cert.unrequested_name(&domains) {
+            return Err(AcmeError::Invalid(format!(
+                "Certificate issued for unrequested name {name}"
+            )));
+        }
         let mut new_sans = parsed_cert.sans.clone();
         new_sans.sort();
         let certificate = Certificate {
@@ -280,6 +309,7 @@ impl Server {
     async fn acme_certificate_by_domains(
         &self,
         domains: &[String],
+        now: i64,
     ) -> AcmeResult<Option<Certificate>> {
         let mut wanted = domains.iter().collect::<Vec<_>>();
         wanted.sort();
@@ -295,6 +325,7 @@ impl Server {
             )
             .await?;
 
+        let mut expired = None;
         for id in candidate_ids {
             let Some(certificate) = self.registry().object::<Certificate>(id).await? else {
                 continue;
@@ -304,12 +335,18 @@ impl Server {
                 .iter()
                 .collect::<Vec<_>>();
             sans.sort();
-            if sans == wanted {
+            if sans != wanted {
+                continue;
+            }
+            if certificate.not_valid_after.timestamp() > now {
                 return Ok(Some(certificate));
+            }
+            if expired.is_none() && !matches!(certificate.certificate, PublicText::File(_)) {
+                expired = Some(certificate);
             }
         }
 
-        Ok(None)
+        Ok(expired)
     }
 
     async fn acme_certificate_renewal_due(
@@ -319,7 +356,7 @@ impl Server {
         now: u64,
     ) -> AcmeResult<Option<u64>> {
         let now = now as i64;
-        let Some(certificate) = self.acme_certificate_by_domains(domains).await? else {
+        let Some(certificate) = self.acme_certificate_by_domains(domains, now).await? else {
             return Ok(None);
         };
 

@@ -7,6 +7,7 @@
 use crate::{
     DavError, DavErrorCondition, DavMethod, DavResourceName,
     calendar::{
+        availability::CalendarAvailabilityRequestHandler,
         copy_move::CalendarCopyMoveRequestHandler, delete::CalendarDeleteRequestHandler,
         freebusy::CalendarFreebusyRequestHandler, get::CalendarGetRequestHandler,
         mkcol::CalendarMkColRequestHandler, proppatch::CalendarPropPatchRequestHandler,
@@ -22,6 +23,7 @@ use crate::{
     common::{
         DavQuery,
         acl::DavAclHandler,
+        assert_propfind_permission,
         lock::{LockRequest, LockRequestHandler},
         propfind::PropFindRequestHandler,
         uri::{DavUriResource, UriResource, canonical_dav_uri},
@@ -177,6 +179,8 @@ impl DavRequestDispatcher for Server {
                         | DavResourceName::Cal
                         | DavResourceName::File
                         | DavResourceName::Scheduling => {
+                            assert_propfind_permission(&access_token, uri.collection)?;
+
                             self.handle_dav_query(
                                 &access_token,
                                 DavQuery::changes(uri, sync_collection, headers),
@@ -233,6 +237,10 @@ impl DavRequestDispatcher for Server {
                                         PrincipalProperty::CalendarUserAddressSet,
                                     ),
                                     "Calendar user address",
+                                ),
+                                PrincipalSearchProperty::new(
+                                    DavProperty::Principal(PrincipalProperty::CalendarUserType),
+                                    "Calendar user type",
                                 ),
                             ])
                             .with_namespace(Namespace::CalDav)
@@ -308,6 +316,7 @@ impl DavRequestDispatcher for Server {
 
                     match resource {
                         DavResourceName::Card | DavResourceName::Cal | DavResourceName::File => {
+                            assert_propfind_permission(&access_token, uri.collection)?;
                             self.handle_dav_query(
                                 &access_token,
                                 DavQuery::expand(uri, report, headers),
@@ -347,7 +356,14 @@ impl DavRequestDispatcher for Server {
                         self.handle_file_proppatch_request(&access_token, headers, request)
                             .await
                     }
-                    DavResourceName::Principal | DavResourceName::Scheduling => {
+                    DavResourceName::Scheduling => {
+                        let access_token =
+                            access_token.assert_has_permission(Permission::DavCalPropPatch)?;
+
+                        self.handle_scheduling_proppatch_request(&access_token, headers, request)
+                            .await
+                    }
+                    DavResourceName::Principal => {
                         Err(DavError::Code(StatusCode::METHOD_NOT_ALLOWED))
                     }
                 }

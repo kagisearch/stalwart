@@ -5,6 +5,7 @@
  */
 
 use super::{StoredIdentities, get::IdentityGet};
+use crate::changes::state::StateManager;
 use common::{Server, storage::index::ObjectIndexBuilder};
 use email::identity::{EmailAddress, Identity};
 use jmap_proto::{
@@ -77,7 +78,11 @@ impl IdentitySet for Server {
         mut request: SetRequest<'_, identity::Identity>,
     ) -> trc::Result<SetResponse<identity::Identity>> {
         let account_id = request.account_id.document_id();
-        let mut response = SetResponse::from_request(&request, self.core.jmap.set_max_objects)?;
+        let mut response = SetResponse::from_request(&request, self.core.jmap.set_max_objects)?
+            .with_state(
+                self.assert_state(account_id, SyncCollection::Identity, &request.if_in_state)
+                    .await?,
+            );
         let will_destroy = response.collect_will_destroy(request.unwrap_destroy());
         let identities = if request.has_creates() || !will_destroy.is_empty() {
             self.identities(account_id).await?
@@ -85,6 +90,7 @@ impl IdentitySet for Server {
             StoredIdentities::default()
         };
         let mut identity_count = identities.len() as u64;
+        let max_signature_size = self.core.jmap.identity_max_signature_size;
         let account_info = self
             .account_info(account_id)
             .await
@@ -101,7 +107,14 @@ impl IdentitySet for Server {
                 if let Err(err) = response
                     .resolve_self_references(&mut value, 0, false)
                     .and_then(|_| {
-                        validate_identity_value(None, &property, value, &mut identity, true)
+                        validate_identity_value(
+                            None,
+                            &property,
+                            value,
+                            &mut identity,
+                            true,
+                            max_signature_size,
+                        )
                     })
                 {
                     response.not_created.append(id, err);
@@ -111,10 +124,14 @@ impl IdentitySet for Server {
 
             // Validate email address
             if !identity.email.is_empty() {
-                if !account_info
-                    .addresses()
-                    .iter()
-                    .any(|e| e == &identity.email)
+                let is_own_address =
+                    |address: &str| account_info.addresses().iter().any(|e| e == address);
+                if !is_own_address(&identity.email)
+                    && !self
+                        .sub_address_base(&identity.email, 0)
+                        .await
+                        .caused_by(trc::location!())?
+                        .is_some_and(|base| is_own_address(&base))
                 {
                     response.not_created.append(
                         id,
@@ -214,6 +231,7 @@ impl IdentitySet for Server {
                             value,
                             &mut new_identity,
                             false,
+                            max_signature_size,
                         )
                     })
                 {
@@ -283,6 +301,7 @@ fn validate_identity_value(
     value: Value<'_, IdentityProperty, IdentityValue>,
     identity: &mut Identity,
     is_create: bool,
+    max_signature_size: usize,
 ) -> Result<(), SetError<IdentityProperty>> {
     let Key::Property(property) = property else {
         return Err(SetError::invalid_properties()
@@ -301,10 +320,14 @@ fn validate_identity_value(
                     .with_description("Invalid e-mail address.")
             })?;
         }
-        (IdentityProperty::TextSignature, Value::Str(value)) if value.len() < 2048 => {
+        (IdentityProperty::TextSignature, Value::Str(value))
+            if value.len() <= max_signature_size =>
+        {
             identity.text_signature = value.into_owned();
         }
-        (IdentityProperty::HtmlSignature, Value::Str(value)) if value.len() < 2048 => {
+        (IdentityProperty::HtmlSignature, Value::Str(value))
+            if value.len() <= max_signature_size =>
+        {
             identity.html_signature = value.into_owned();
         }
         (IdentityProperty::ReplyTo | IdentityProperty::Bcc, Value::Array(value)) => {

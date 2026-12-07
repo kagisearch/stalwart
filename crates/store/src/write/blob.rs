@@ -123,6 +123,10 @@ fn blob_link_key(hash: &BlobHash, class: &BlobClass) -> Option<ValueKey<ValueCla
                 to: BlobLink::Document,
             }),
         },
+        BlobClass::Queued { queue_id } => ValueKey::from(ValueClass::Blob(BlobOp::Link {
+            hash: hash.clone(),
+            to: BlobLink::Id { id: *queue_id },
+        })),
         _ => return None,
     })
 }

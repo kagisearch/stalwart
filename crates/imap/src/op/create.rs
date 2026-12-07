@@ -5,7 +5,7 @@
  */
 
 use crate::{
-    core::{MailboxId, Session, SessionData},
+    core::{AccountCaches, MailboxId, Session, SessionData},
     op::ImapContext,
 };
 use common::{network::SessionStream, storage::index::ObjectIndexBuilder};
@@ -64,13 +64,46 @@ impl<T: SessionStream> SessionData<T> {
 
         // Refresh mailboxes
         self.expire_folders_of(&arguments.mailbox_name);
+        match self
+            .commit_folder(&arguments, is_objectid, op_start, AccountCaches::default())
+            .await
+        {
+            Err(err) if err.is_assertion_failure() => {
+                let account_id = self
+                    .validate_mailbox_create(&arguments.mailbox_name, arguments.mailbox_role)
+                    .await
+                    .imap_ctx(&arguments.tag, trc::location!())?
+                    .account_id;
+                let cache = self
+                    .server
+                    .get_current_messages(account_id)
+                    .await
+                    .imap_ctx(&arguments.tag, trc::location!())?;
+                self.expire_folders(account_id);
+                self.commit_folder(
+                    &arguments,
+                    is_objectid,
+                    op_start,
+                    AccountCaches::with(account_id, cache),
+                )
+                .await
+            }
+            result => result,
+        }
+    }
+
+    async fn commit_folder(
+        &self,
+        arguments: &Arguments,
+        is_objectid: bool,
+        op_start: Instant,
+        caches: AccountCaches,
+    ) -> trc::Result<StatusResponse> {
         let mut caches = self
-            .synchronize_mailboxes(false)
+            .synchronize_mailboxes_using(false, caches)
             .await
             .imap_ctx(&arguments.tag, trc::location!())?
             .caches;
-
-        // Validate mailbox name
         let params = self
             .validate_mailbox_create(&arguments.mailbox_name, arguments.mailbox_role)
             .await
@@ -160,7 +193,7 @@ impl<T: SessionStream> SessionData<T> {
         );
 
         // Build response
-        let response = StatusResponse::ok("Mailbox created.").with_tag(arguments.tag);
+        let response = StatusResponse::ok("Mailbox created.").with_tag(arguments.tag.clone());
         Ok(if is_objectid {
             response.with_code(ResponseCode::ObjectId(self.mailbox_object_id(
                 MailboxId {
@@ -201,10 +234,8 @@ impl<T: SessionStream> SessionData<T> {
                 return Err(trc::ImapEvent::Error
                     .into_err()
                     .details("Invalid empty path item."));
-            } else if self.server.core.email.is_mailbox_name_too_long(path_item) {
-                return Err(trc::ImapEvent::Error
-                    .into_err()
-                    .details("Mailbox name is too long."));
+            } else if let Err(err) = self.server.core.email.validate_mailbox_name(path_item) {
+                return Err(trc::ImapEvent::Error.into_err().details(err.description()));
             }
             path.push(path_item);
         }

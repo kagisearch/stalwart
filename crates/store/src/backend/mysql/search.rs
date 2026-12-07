@@ -29,6 +29,9 @@ const ROW_BUCKETS: [usize; 5] = [256, 64, 16, 4, 1];
 const MAX_BATCH_ROWS: usize = ROW_BUCKETS[0];
 const MAX_BATCH_BYTES: usize = 4 * 1024 * 1024;
 
+const GROUP_CLOSE: &str = ")";
+const NOT_CLOSE: &str = ") IS NOT TRUE";
+
 impl MysqlStore {
     pub async fn index(&self, mut documents: Vec<IndexDocument>) -> trc::Result<()> {
         documents.sort_by_key(|document| document.index as u8);
@@ -309,7 +312,7 @@ fn build_filter(query: &mut String, filters: &[SearchFilter]) -> Vec<Value> {
                     is_first = false;
                 }
 
-                operator_stack.push((operator, is_first, ")"));
+                operator_stack.push((operator, is_first, GROUP_CLOSE));
                 operator = filter;
                 is_first = true;
                 query.push('(');
@@ -325,22 +328,19 @@ fn build_filter(query: &mut String, filters: &[SearchFilter]) -> Vec<Value> {
                     is_first = false;
                 }
 
-                // FORK: a column a document has no value for is NULL, which makes the
-                // condition NULL, and NOT keeps it NULL, so the document would match
-                // neither the condition nor its negation. A missing value does not
-                // match, so the negation treats it as false.
-                operator_stack.push((operator, is_first, "), FALSE)"));
+                operator_stack.push((operator, is_first, NOT_CLOSE));
                 operator = &SearchFilter::Or;
                 is_first = true;
-                query.push_str("NOT COALESCE((");
+                query.push('(');
             }
             SearchFilter::End => {
-                let p = operator_stack
-                    .pop()
-                    .unwrap_or((&SearchFilter::And, true, ")"));
-                operator = p.0;
-                is_first = p.1;
-                query.push_str(p.2);
+                let (parent, parent_first, close) =
+                    operator_stack
+                        .pop()
+                        .unwrap_or((&SearchFilter::And, true, GROUP_CLOSE));
+                operator = parent;
+                is_first = parent_first;
+                query.push_str(close);
             }
             SearchFilter::DocumentSet(_) => {
                 debug_assert!(

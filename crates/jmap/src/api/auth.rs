@@ -133,12 +133,14 @@ impl JmapAuthorization for AccessToken {
                         Permission::JmapIdentityUpdate,
                         Permission::JmapIdentityDestroy,
                     ),
-                    SetRequestMethod::EmailSubmission(s) => validate_set(
+                    SetRequestMethod::EmailSubmission(s) => check_set(
                         s,
-                        self,
-                        Permission::JmapEmailSubmissionCreate,
-                        Permission::JmapEmailSubmissionUpdate,
-                        Permission::JmapEmailSubmissionDestroy,
+                        self.has_permissions(&[
+                            Permission::JmapEmailSubmissionCreate,
+                            Permission::EmailSend,
+                        ]),
+                        self.has_permission(Permission::JmapEmailSubmissionUpdate),
+                        self.has_permission(Permission::JmapEmailSubmissionDestroy),
                     ),
                     SetRequestMethod::PushSubscription(s) => validate_set(
                         s,
@@ -249,6 +251,7 @@ impl JmapAuthorization for AccessToken {
                 | MethodObject::SearchSnippet
                 | MethodObject::VacationResponse
                 | MethodObject::SieveScript
+                | MethodObject::Mdn
                 | MethodObject::Registry(_) => Permission::JmapEmailChanges,
             },
             RequestMethod::Copy(m) => match &m {
@@ -259,6 +262,8 @@ impl JmapAuthorization for AccessToken {
                 CopyRequestMethod::FileNode(_) => Permission::JmapFileNodeCopy,
             },
             RequestMethod::ImportEmail(_) => Permission::JmapEmailImport,
+            RequestMethod::MdnSend(_) => Permission::JmapEmailSubmissionCreate,
+            RequestMethod::MdnParse(_) => Permission::JmapEmailParse,
             RequestMethod::Parse(m) => match &m {
                 ParseRequestMethod::Email(_) => Permission::JmapEmailParse,
                 ParseRequestMethod::ContactCard(_) => Permission::JmapContactCardParse,
@@ -311,6 +316,7 @@ impl JmapAuthorization for AccessToken {
             },
             RequestMethod::SearchSnippet(_) => Permission::JmapSearchSnippetGet,
             RequestMethod::ValidateScript(_) => Permission::JmapSieveScriptValidate,
+            RequestMethod::PasskeyRegistrationOptions(_) => Permission::SysPasskeyCreate,
             RequestMethod::LookupBlob(_) => Permission::JmapBlobLookup,
             RequestMethod::UploadBlob(_) => Permission::JmapBlobUpload,
             RequestMethod::Echo(_) => Permission::JmapCoreEcho,

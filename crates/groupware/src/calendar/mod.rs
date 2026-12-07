@@ -6,7 +6,9 @@
 
 pub mod alarm;
 pub mod alerts;
+pub mod attendee_view;
 pub mod availability;
+pub mod booking;
 pub mod color;
 pub mod compare;
 pub mod dates;
@@ -25,6 +27,8 @@ pub mod schedule;
 pub mod sequence;
 pub mod storage;
 pub mod user;
+pub mod working_hours;
+pub mod write;
 
 use crate::metadata::tracked_kinds;
 use calcard::icalendar::{
@@ -68,6 +72,7 @@ pub enum SupportedComponent {
     Other,
 }
 
+pub const MAX_SORT_ORDER: u32 = 1 << 31;
 pub const CALENDAR_SUBSCRIBED: u16 = 1;
 pub const CALENDAR_INVISIBLE: u16 = 1 << 1;
 pub const CALENDAR_AVAILABILITY_NONE: u16 = 1 << 2;
@@ -617,6 +622,15 @@ impl ArchivedCalendarEvent {
 impl Default for ChangedBy {
     fn default() -> Self {
         ChangedBy::CalendarAddress("".into())
+    }
+}
+
+impl SupportedComponent {
+    pub fn is_storable(&self) -> bool {
+        !matches!(
+            self,
+            SupportedComponent::VAvailability | SupportedComponent::Available
+        )
     }
 }
 

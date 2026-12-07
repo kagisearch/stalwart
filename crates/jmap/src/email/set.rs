@@ -12,9 +12,9 @@ use crate::{
     blob::download::{BlobAccess, BlobDownload},
     changes::state::JmapCacheState,
     email::{
-        PatchResult,
+        PatchResult, conflicting_patch,
         grouped::{GroupedIngest, QueuedEmail},
-        handle_email_patch, ingested_into_object, parse_keywords,
+        handle_email_patch, ingested_into_object, invalid_pointer, parse_keywords,
     },
 };
 use common::{
@@ -43,7 +43,7 @@ use http_proto::HttpSessionData;
 use jmap_proto::{
     error::set::{InvalidProperty, SetError, SetErrorType},
     method::set::{SetRequest, SetResponse},
-    object::email::{Email, EmailProperty, EmailValue},
+    object::email::{Email, EmailProperty, EmailValue, HeaderProperty},
     references::resolve::ResolveCreatedReference,
     request::{MaybeInvalid, capability::CapabilityIds},
     types::state::State,
@@ -57,7 +57,7 @@ use mail_builder::{
     },
     mime::{BodyPart, MimePart},
 };
-use mail_parser::MessageParser;
+use mail_parser::{HeaderForm as MimeHeaderForm, MessageParser};
 use std::{borrow::Cow, collections::HashMap, future::Future, iter};
 use store::{
     ahash::AHashMap,
@@ -299,8 +299,11 @@ impl EmailSet for Server {
                             PatchResult::RemoveMailbox(id) => {
                                 mailboxes.retain(|mid| mid != &id);
                             }
-                            PatchResult::Invalid(set_error) => {
-                                response.not_created.append(id, set_error);
+                            PatchResult::Invalid | PatchResult::InvalidValue => {
+                                response.not_created.append(
+                                    id,
+                                    invalid_pointer(SetError::invalid_properties(), pointer),
+                                );
                                 continue 'create;
                             }
                         }
@@ -416,6 +419,9 @@ impl EmailSet for Server {
                                 let mut subparts = None;
                                 let mut has_size = false;
                                 let mut has_cid = false;
+                                let mut has_location = false;
+                                let mut has_language = false;
+                                let mut content_fields = ContentFields::default();
                                 let mut headers: Vec<(Cow<str>, HeaderType)> = Vec::new();
 
                                 if let Some(obj) = value.into_object() {
@@ -453,6 +459,7 @@ impl EmailSet for Server {
                                                 charset = value.into_owned().into();
                                             }
                                             (EmailProperty::Language, Value::Array(values)) => {
+                                                has_language = true;
                                                 headers.push((
                                                     "Content-Language".into(),
                                                     Text::new(
@@ -481,35 +488,44 @@ impl EmailSet for Server {
                                                 ));
                                             }
                                             (EmailProperty::Location, Value::Str(value)) => {
+                                                has_location = true;
                                                 headers.push((
                                                     "Content-Location".into(),
                                                     Text::new(value).into(),
                                                 ));
                                             }
-                                            (EmailProperty::Header(header), Value::Str(value))
-                                                if !header.header.eq_ignore_ascii_case(
-                                                    "content-transfer-encoding",
-                                                ) =>
-                                            {
-                                                headers.push((
-                                                    header.header.into(),
-                                                    Raw::from(value).into(),
-                                                ));
-                                            }
                                             (
                                                 EmailProperty::Header(header),
-                                                Value::Array(values),
-                                            ) if !header.header.eq_ignore_ascii_case(
-                                                "content-transfer-encoding",
-                                            ) =>
-                                            {
-                                                for value in values {
-                                                    if let Some(value) = value.into_string() {
-                                                        headers.push((
-                                                            header.header.clone().into(),
-                                                            Raw::from(value).into(),
-                                                        ));
-                                                    }
+                                                value @ (Value::Str(_) | Value::Array(_)),
+                                            ) => {
+                                                let result =
+                                                    match value {
+                                                        Value::Str(value) => content_fields
+                                                            .push_raw(&mut headers, &header, value),
+                                                        values => values
+                                                            .into_array()
+                                                            .unwrap_or_default()
+                                                            .into_iter()
+                                                            .filter_map(|value| value.into_string())
+                                                            .try_for_each(|value| {
+                                                                content_fields.push_raw(
+                                                                    &mut headers,
+                                                                    &header,
+                                                                    value,
+                                                                )
+                                                            }),
+                                                    };
+                                                if let Err(description) = result {
+                                                    response.not_created.append(
+                                                        id,
+                                                        SetError::invalid_properties()
+                                                            .with_property((
+                                                                property,
+                                                                EmailProperty::Header(header),
+                                                            ))
+                                                            .with_description(description),
+                                                    );
+                                                    continue 'create;
                                                 }
                                             }
                                             (EmailProperty::Headers, _) => {
@@ -546,9 +562,57 @@ impl EmailSet for Server {
                                     }
                                 }
 
+                                // Validate raw Content-* header fields
+                                content_fields.set_typed(
+                                    ContentField::Type,
+                                    content_type.is_some()
+                                        || charset.is_some()
+                                        || (name.is_some() && content_disposition.is_none()),
+                                );
+                                content_fields.set_typed(
+                                    ContentField::Disposition,
+                                    content_disposition.is_some(),
+                                );
+                                content_fields.set_typed(ContentField::Id, has_cid);
+                                content_fields.set_typed(ContentField::Location, has_location);
+                                content_fields.set_typed(ContentField::Language, has_language);
+                                if let Some(header) = content_fields.conflict() {
+                                    response.not_created.append(
+                                        id,
+                                        SetError::invalid_properties()
+                                            .with_property((property, header.clone()))
+                                            .with_description(
+                                                "Header field is also set through a body part property.",
+                                            ),
+                                    );
+                                    continue 'create;
+                                }
+                                let has_raw_type = content_fields.has_raw(ContentField::Type);
+                                if has_raw_type
+                                    && (part_id.is_some()
+                                        || content_fields
+                                            .media_type
+                                            .as_deref()
+                                            .is_some_and(|value| value.starts_with("multipart/")))
+                                    && let Some(header) =
+                                        content_fields.property(ContentField::Type)
+                                {
+                                    response.not_created.append(
+                                        id,
+                                        SetError::invalid_properties()
+                                            .with_property((property, header.clone()))
+                                            .with_description(
+                                                "Content-Type can only be set through \"type\" on multipart or \"partId\" body parts.",
+                                            ),
+                                    );
+                                    continue 'create;
+                                }
+                                let has_cid = has_cid || content_fields.has_raw(ContentField::Id);
+
                                 // Validate content-type
-                                let content_type =
-                                    content_type.unwrap_or_else(|| "text/plain".to_string());
+                                let content_type = content_type
+                                    .or_else(|| content_fields.media_type.take())
+                                    .unwrap_or_else(|| "text/plain".to_string());
                                 let is_multipart = content_type.starts_with("multipart/");
                                 if is_multipart {
                                     if !matches!(property, EmailProperty::BodyStructure) {
@@ -626,6 +690,7 @@ impl EmailSet for Server {
                                     && matches!(property, EmailProperty::Attachments)
                                     && content_disposition
                                         .as_deref()
+                                        .or(content_fields.disposition.as_deref())
                                         .is_none_or(|d| !d.eq_ignore_ascii_case("attachment"))
                                     && content_type.split_once('/').is_some_and(|(top, _)| {
                                         hashify::set_ignore_case!(
@@ -687,7 +752,9 @@ impl EmailSet for Server {
                                         (None, None) => (),
                                     };
                                 }
-                                headers.push(("Content-Type".into(), content_type.into()));
+                                if !has_raw_type {
+                                    headers.push(("Content-Type".into(), content_type.into()));
+                                }
 
                                 // In test, sort headers to avoid randomness
                                 #[cfg(stalwart_tests)]
@@ -1156,6 +1223,9 @@ impl EmailSet for Server {
                 };
                 let mut new_data = data.clone();
                 let mut has_keyword_replace = false;
+                let mut has_keyword_patch = false;
+                let mut has_mailbox_replace = false;
+                let mut has_mailbox_patch = false;
 
                 for (property, mut value) in object.into_expanded_object() {
                     if let Err(err) = response.resolve_self_references(&mut value, 0, false) {
@@ -1165,6 +1235,13 @@ impl EmailSet for Server {
 
                     match (property, value) {
                         (Key::Property(EmailProperty::MailboxIds), Value::Object(ids)) => {
+                            if has_mailbox_patch {
+                                response
+                                    .not_updated
+                                    .append(id, conflicting_patch(EmailProperty::MailboxIds));
+                                continue 'update;
+                            }
+                            has_mailbox_replace = true;
                             new_data.set_mailboxes(
                                 ids.into_expanded_boolean_set()
                                     .filter_map(|id| {
@@ -1180,6 +1257,12 @@ impl EmailSet for Server {
                             );
                         }
                         (Key::Property(EmailProperty::Keywords), keywords @ Value::Object(_)) => {
+                            if has_keyword_patch {
+                                response
+                                    .not_updated
+                                    .append(id, conflicting_patch(EmailProperty::Keywords));
+                                continue 'update;
+                            }
                             has_keyword_replace = true;
                             match parse_keywords(keywords) {
                                 Ok(keywords) => new_data.set_keywords(keywords),
@@ -1191,20 +1274,50 @@ impl EmailSet for Server {
                         }
                         (Key::Property(EmailProperty::Pointer(pointer)), value) => {
                             match handle_email_patch(&pointer, value) {
+                                PatchResult::SetKeyword(_) | PatchResult::RemoveKeyword(_)
+                                    if has_keyword_replace =>
+                                {
+                                    response
+                                        .not_updated
+                                        .append(id, conflicting_patch(EmailProperty::Keywords));
+                                    continue 'update;
+                                }
+                                PatchResult::AddMailbox(_) | PatchResult::RemoveMailbox(_)
+                                    if has_mailbox_replace =>
+                                {
+                                    response
+                                        .not_updated
+                                        .append(id, conflicting_patch(EmailProperty::MailboxIds));
+                                    continue 'update;
+                                }
                                 PatchResult::SetKeyword(keyword) => {
+                                    has_keyword_patch = true;
                                     new_data.add_keyword(keyword.clone());
                                 }
                                 PatchResult::RemoveKeyword(keyword) => {
+                                    has_keyword_patch = true;
                                     new_data.remove_keyword(keyword);
                                 }
                                 PatchResult::AddMailbox(id) => {
+                                    has_mailbox_patch = true;
                                     new_data.add_mailbox(MessageUid::new_unassigned(id));
                                 }
                                 PatchResult::RemoveMailbox(id) => {
+                                    has_mailbox_patch = true;
                                     new_data.remove_mailbox(id);
                                 }
-                                PatchResult::Invalid(set_error) => {
-                                    response.not_updated.append(id, set_error);
+                                PatchResult::Invalid => {
+                                    response.not_updated.append(
+                                        id,
+                                        invalid_pointer(SetError::invalid_patch(), pointer),
+                                    );
+                                    continue 'update;
+                                }
+                                PatchResult::InvalidValue => {
+                                    response.not_updated.append(
+                                        id,
+                                        invalid_pointer(SetError::invalid_properties(), pointer),
+                                    );
                                     continue 'update;
                                 }
                             }
@@ -1594,7 +1707,7 @@ impl EmailSet for Server {
                     .email_by_jmap_id(destroy_id)
                     .filter(|message| can_read.allows(*message))
                 {
-                    Some(message) if can_destroy.allows(message) => {
+                    Some(message) if can_destroy.allows_all(message) => {
                         destroy_ids.insert(document_id);
                         response.destroyed.push(destroy_id);
                     }
@@ -1667,27 +1780,19 @@ impl EmailSet for Server {
         }
 
         // Update state
-        if let Some(change_id) = last_change_id {
-            if !shared_updates_committed && response.destroyed.is_empty() {
-                // Message ingest does not broadcast state changes
-                let mut state_change = StateChange::new(account_id)
+        // Message ingest does not broadcast state changes
+        if let Some(change_id) = last_change_id
+            && !shared_updates_committed
+            && response.destroyed.is_empty()
+        {
+            self.broadcast_push_notification(PushNotification::StateChange(
+                StateChange::new(account_id)
                     .with_change_id(change_id)
                     .with_change(DataType::Email)
                     .with_change(DataType::Mailbox)
-                    .with_change(DataType::Thread);
-                if !response.created.is_empty() {
-                    state_change.set_change(DataType::EmailDelivery);
-                }
-                self.broadcast_push_notification(PushNotification::StateChange(state_change))
-                    .await;
-            } else if !response.created.is_empty() {
-                self.broadcast_push_notification(PushNotification::StateChange(
-                    StateChange::new(account_id)
-                        .with_change_id(change_id)
-                        .with_change(DataType::EmailDelivery),
-                ))
-                .await;
-            }
+                    .with_change(DataType::Thread),
+            ))
+            .await;
         }
         if last_change_id.is_some() || has_private_changes {
             response.new_state = metadata_writer
@@ -1759,4 +1864,122 @@ fn is_jmap_id(value: &str) -> bool {
         && value
             .bytes()
             .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, b'-' | b'_'))
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+enum ContentField {
+    Type = 1,
+    Disposition = 1 << 1,
+    Id = 1 << 2,
+    Location = 1 << 3,
+    Language = 1 << 4,
+    TransferEncoding = 1 << 5,
+}
+
+impl ContentField {
+    fn parse(name: &str) -> Option<Self> {
+        hashify::map_ignore_case!(
+            name.as_bytes(),
+            ContentField,
+            "Content-Type" => ContentField::Type,
+            "Content-Disposition" => ContentField::Disposition,
+            "Content-ID" => ContentField::Id,
+            "Content-Location" => ContentField::Location,
+            "Content-Language" => ContentField::Language,
+            "Content-Transfer-Encoding" => ContentField::TransferEncoding,
+        )
+        .copied()
+    }
+}
+
+#[derive(Default)]
+struct ContentFields {
+    raw: u8,
+    typed: u8,
+    properties: Vec<(ContentField, EmailProperty)>,
+    media_type: Option<String>,
+    disposition: Option<String>,
+}
+
+impl ContentFields {
+    fn push_raw<'x>(
+        &mut self,
+        headers: &mut Vec<(Cow<'x, str>, HeaderType<'x>)>,
+        header: &HeaderProperty,
+        value: Cow<'x, str>,
+    ) -> Result<(), &'static str> {
+        if let Some(field) = ContentField::parse(&header.header) {
+            self.add_raw(field, header, &value)?;
+        }
+        headers.push((header.header.clone().into(), Raw::from(value).into()));
+        Ok(())
+    }
+
+    fn add_raw(
+        &mut self,
+        field: ContentField,
+        header: &HeaderProperty,
+        value: &str,
+    ) -> Result<(), &'static str> {
+        if self.has_raw(field) {
+            return Err("Header field can only be set once per body part.");
+        }
+        match field {
+            ContentField::TransferEncoding => return Err("Cannot set property."),
+            ContentField::Type => {
+                let parsed = MimeHeaderForm::ContentType.parse(value.as_bytes());
+                let parsed = parsed.value();
+                let (ctype, subtype) = parsed
+                    .as_content_type()
+                    .and_then(|value| Some((value.ctype(), value.subtype()?)))
+                    .ok_or("Invalid Content-Type header field.")?;
+                let mut media_type = String::with_capacity(ctype.len() + subtype.len() + 1);
+                media_type.push_str(ctype);
+                media_type.push('/');
+                media_type.push_str(subtype);
+                media_type.make_ascii_lowercase();
+                self.media_type = Some(media_type);
+            }
+            ContentField::Disposition => {
+                let parsed = MimeHeaderForm::ContentType.parse(value.as_bytes());
+                let disposition = parsed
+                    .value()
+                    .as_content_type()
+                    .map(|value| value.ctype().to_ascii_lowercase())
+                    .ok_or("Invalid Content-Disposition header field.")?;
+                self.disposition = Some(disposition);
+            }
+            ContentField::Id | ContentField::Location | ContentField::Language => {}
+        }
+        self.raw |= field as u8;
+        self.properties
+            .push((field, EmailProperty::Header(header.clone())));
+        Ok(())
+    }
+
+    fn set_typed(&mut self, field: ContentField, is_set: bool) {
+        if is_set {
+            self.typed |= field as u8;
+        }
+    }
+
+    fn has_raw(&self, field: ContentField) -> bool {
+        self.raw & field as u8 != 0
+    }
+
+    fn conflict(&self) -> Option<&EmailProperty> {
+        let conflicts = self.raw & self.typed;
+        self.properties
+            .iter()
+            .find(|(field, _)| conflicts & *field as u8 != 0)
+            .map(|(_, property)| property)
+    }
+
+    fn property(&self, field: ContentField) -> Option<&EmailProperty> {
+        self.properties
+            .iter()
+            .find(|(current, _)| *current == field)
+            .map(|(_, property)| property)
+    }
 }

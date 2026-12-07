@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
 
-use super::action_editheader::{RemoveCrLf, unfold_value};
+use super::action_editheader::RemoveCrLf;
 use crate::{
     Context, Sieve,
     bytecode::{ops, rec::tag},
@@ -199,10 +199,10 @@ impl<'x> Context<'x> {
                 .to_string()
                 .as_ref()
                 .remove_crlf(self.runtime.max_header_size),
-            // FORK: a decoded subject can hold line breaks
-            None => {
-                unfold_value(self.root_text(&HeaderName::Subject).unwrap_or_default()).into_owned()
-            }
+            None => self
+                .root_text(&HeaderName::Subject)
+                .unwrap_or_default()
+                .remove_crlf(self.runtime.max_header_size),
         };
 
         #[cfg(all(test, stalwart_tests))]
@@ -212,6 +212,20 @@ impl<'x> Context<'x> {
 
         let enclosed = self.build_message();
         let mut message = String::with_capacity(512);
+        for received in self
+            .message
+            .root()
+            .headers()
+            .all(HeaderName::Received)
+            .take(self.runtime.max_received_headers)
+        {
+            let value = received.raw_value();
+            message.push_str("Received:");
+            message.push_str(&String::from_utf8_lossy(value));
+            if !value.ends_with(b"\n") {
+                message.push_str("\r\n");
+            }
+        }
         let _ = write!(
             message,
             "Content-Type: multipart/mixed; boundary=\"{boundary}\"\r\nSubject: {subject}\r\n"
@@ -232,7 +246,7 @@ impl<'x> Context<'x> {
                 header_value = header_value.trim();
                 if !header_value.is_empty()
                     && let Some(name) = HeaderName::parse(header_name)
-                    && !self.runtime.is_protected_header(&name)
+                    && !self.runtime.protected_headers.contains(&name)
                 {
                     match &name {
                         HeaderName::Date => add_date = false,

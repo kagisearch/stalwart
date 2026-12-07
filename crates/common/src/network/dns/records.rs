@@ -21,10 +21,14 @@ use encodify::base64::STANDARD;
 use registry::schema::{
     enums::{AcmeChallengeType, DnsRecordType, ServiceProtocol},
     prelude::{ObjectType, Property},
-    structs::{AcmeProvider, CertificateManagement, DkimSignature, DnsManagement, Domain},
+    structs::{
+        AcmeProvider, CertificateManagement, DkimSignature, DnsManagement, Domain, MailExchanger,
+        SystemSettings,
+    },
 };
 use reqwest::Url;
 use sha2::{Digest, Sha256};
+use std::borrow::Cow;
 use store::registry::RegistryQuery;
 use trc::AddContext;
 use types::id::Id;
@@ -42,6 +46,26 @@ impl Server {
         let default_host = network.server_name.as_str();
         let domain_name = domain.name.as_str();
         let domain_name_suffix = format!(".{domain_name}");
+
+        let mxs: Cow<'_, [MailExchanger]> = if record_types.iter().any(|record_type| {
+            matches!(
+                record_type,
+                DnsRecordType::Mx | DnsRecordType::Spf | DnsRecordType::Tlsa
+            )
+        }) && let Some(settings) = self
+            .registry()
+            .get(ObjectType::SystemSettings.singleton())
+            .await?
+        {
+            Cow::Owned(
+                SystemSettings::from(settings)
+                    .mail_exchangers
+                    .into_iter()
+                    .collect(),
+            )
+        } else {
+            Cow::Borrowed(network.info.mxs.as_slice())
+        };
 
         for record_type in record_types {
             match record_type {
@@ -65,7 +89,7 @@ impl Server {
                     }
                 }
                 DnsRecordType::Mx => {
-                    for mx in &network.info.mxs {
+                    for mx in mxs.iter() {
                         records.push(NamedDnsRecord {
                             name: format!("{domain_name}."),
                             record: DnsRecord::MX(MXRecord {
@@ -79,9 +103,7 @@ impl Server {
                     }
                 }
                 DnsRecordType::Spf => {
-                    let mxs = network
-                        .info
-                        .mxs
+                    let mxs = mxs
                         .iter()
                         .map(|mx| mx.hostname.as_deref().unwrap_or(default_host))
                         .collect::<AHashSet<_>>();
@@ -98,6 +120,19 @@ impl Server {
                     records.push(NamedDnsRecord {
                         name: format!("{domain_name}."),
                         record: DnsRecord::TXT("v=spf1 mx -all".to_string()),
+                    });
+                }
+                DnsRecordType::Dkim2Policy => {
+                    records.push(NamedDnsRecord {
+                        name: format!("_domainkey.{domain_name}."),
+                        record: DnsRecord::TXT(
+                            if domain.dns_management.allows_subdomain_signing() {
+                                "v=DKIM1"
+                            } else {
+                                "v=DKIM1; f=strict"
+                            }
+                            .to_string(),
+                        ),
                     });
                 }
                 DnsRecordType::Dmarc => {
@@ -298,7 +333,7 @@ impl Server {
                 DnsRecordType::Tlsa => {
                     let mut hostnames: AHashMap<String, AHashSet<u16>> = AHashMap::new();
 
-                    for mx in &network.info.mxs {
+                    for mx in mxs.iter() {
                         let hostname = mx.hostname.as_deref().unwrap_or(default_host);
                         if hostname.ends_with(&domain_name_suffix) || hostname == domain_name {
                             hostnames
@@ -393,26 +428,16 @@ impl Server {
         domain_id: Id,
         domain: &Domain,
     ) -> trc::Result<String> {
-        self.build_dns_records(
-            domain_id,
-            domain,
-            &[
-                DnsRecordType::Dkim,
-                DnsRecordType::Tlsa,
-                DnsRecordType::Spf,
-                DnsRecordType::Mx,
-                DnsRecordType::Dmarc,
-                DnsRecordType::Srv,
-                DnsRecordType::MtaSts,
-                DnsRecordType::TlsRpt,
-                DnsRecordType::Caa,
-                DnsRecordType::AutoConfig,
-                DnsRecordType::AutoConfigLegacy,
-                DnsRecordType::AutoDiscover,
-            ],
-        )
-        .await
-        .map(|records| BindSerializer::serialize(&records))
+        let record_types = if domain.dns_management.allows_subdomain_signing() {
+            BIND_RECORD_TYPES
+                .split_last()
+                .map_or(BIND_RECORD_TYPES, |(_, rest)| rest)
+        } else {
+            BIND_RECORD_TYPES
+        };
+        self.build_dns_records(domain_id, domain, record_types)
+            .await
+            .map(|records| BindSerializer::serialize(&records))
     }
 
     pub async fn get_pacc_for_domain(&self, domain_name: &str) -> trc::Result<String> {
@@ -453,3 +478,19 @@ impl Pacc {
 fn provider_domain(url: &Url) -> Option<&str> {
     url.host_str().and_then(psl::domain_str)
 }
+
+const BIND_RECORD_TYPES: &[DnsRecordType] = &[
+    DnsRecordType::Dkim,
+    DnsRecordType::Tlsa,
+    DnsRecordType::Spf,
+    DnsRecordType::Mx,
+    DnsRecordType::Dmarc,
+    DnsRecordType::Srv,
+    DnsRecordType::MtaSts,
+    DnsRecordType::TlsRpt,
+    DnsRecordType::Caa,
+    DnsRecordType::AutoConfig,
+    DnsRecordType::AutoConfigLegacy,
+    DnsRecordType::AutoDiscover,
+    DnsRecordType::Dkim2Policy,
+];

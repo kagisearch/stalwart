@@ -50,6 +50,7 @@ pub struct Username {
 
 impl Server {
     pub async fn authenticate(&self, req: &AuthRequest) -> trc::Result<Authenticated> {
+        let epoch = self.inner.cache.grant_revocations.epoch();
         let result = match &req.credentials {
             Credentials::Basic {
                 username,
@@ -73,23 +74,35 @@ impl Server {
                 .access_token
                 .assert_has_permission(Permission::Authenticate)
                 .map(|access_token| Authenticated {
-                    access_token,
+                    access_token: access_token.with_revocation_epoch(epoch),
                     expires_in: authenticated.expires_in,
                 })
         }) {
             Ok(authenticated) => Ok(authenticated),
-            Err(err) => {
-                // Random delay to mitigate user enumeration attacks
-                #[cfg(not(stalwart_tests))]
-                {
-                    use store::rand::{self, RngExt};
+            Err(err) => Err(self
+                .reject_authentication(err, req.remote_ip, req.username())
+                .await),
+        }
+    }
 
-                    let delay = rand::rng().random_range(50..500);
-                    tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
-                }
+    pub(crate) async fn reject_authentication(
+        &self,
+        err: trc::Error,
+        remote_ip: IpAddr,
+        username: Option<&str>,
+    ) -> trc::Error {
+        self.delay_failed_authentication().await;
+        self.auth_failure(err, remote_ip, username).await
+    }
 
-                Err(self.auth_failure(err, req.remote_ip, req.username()).await)
-            }
+    pub(crate) async fn delay_failed_authentication(&self) {
+        // Random delay to mitigate user enumeration attacks
+        #[cfg(not(stalwart_tests))]
+        {
+            use store::rand::{self, RngExt};
+
+            let delay = rand::rng().random_range(50..500);
+            tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
         }
     }
 
@@ -236,12 +249,16 @@ impl Server {
                         },
                         &self.inner.data.password_verifier,
                     )
-                    .await?
+                    .await
             } else {
                 directory
                     .authenticate(&req.credentials, &self.inner.data.password_verifier)
-                    .await?
-            };
+                    .await
+            }
+            .map_err(|err| {
+                err.ctx_unique(trc::Key::AccountName, CompactString::from(auth_as_address))
+                    .ctx_unique(trc::Key::SpanId, req.session_id)
+            })?;
 
             self.assert_account_directory(&directory_account.email, directory)
                 .await?;
@@ -386,7 +403,7 @@ impl Server {
         }
 
         if token.starts_with(TOKEN_HEADER) {
-            return self.authenticate_oauth_token(token, req.remote_ip).await;
+            return self.authenticate_oauth_token(req, token).await;
         }
 
         // Obtain external directory, if any. When no username is supplied
@@ -410,13 +427,21 @@ impl Server {
                         }),
                     };
                     let expires_in = external.expires_at.map(|exp| exp.saturating_sub(now()));
-                    return self
+                    let account_name = CompactString::from(external.account.email.as_str());
+                    let access_token = self
                         .build_directory_token(external.account, req.remote_ip)
-                        .await
-                        .map(|access_token| Authenticated {
-                            access_token: access_token.with_token_scope(token_scope),
-                            expires_in,
-                        });
+                        .await?;
+                    trc::event!(
+                        Auth(trc::AuthEvent::Success),
+                        AccountName = account_name,
+                        AccountId = access_token.account_id(),
+                        SpanId = req.session_id,
+                        Details = "Authenticated with external OAuth token",
+                    );
+                    return Ok(Authenticated {
+                        access_token: access_token.with_token_scope(token_scope),
+                        expires_in,
+                    });
                 }
                 Err(err) => {
                     external_error = Some(err);
@@ -425,7 +450,7 @@ impl Server {
         }
 
         // Internal OAuth
-        match self.authenticate_oauth_token(token, req.remote_ip).await {
+        match self.authenticate_oauth_token(req, token).await {
             Ok(authenticated) => Ok(authenticated),
             Err(err) => {
                 if let Some(external_error) = external_error {
@@ -492,8 +517,8 @@ impl Server {
 
     async fn authenticate_oauth_token(
         &self,
+        req: &AuthRequest,
         token: &str,
-        remote_ip: IpAddr,
     ) -> trc::Result<Authenticated> {
         let token_info = self
             .decode_access_token(GrantType::AccessToken.into(), token)
@@ -515,15 +540,21 @@ impl Server {
             .oauth_grant_scope(grant.id, token_info.account_id)
             .await?;
 
-        AccessToken::renew(inner, None, Some(token_scope), remote_ip).map(|access_token| {
-            Authenticated {
-                access_token,
-                expires_in: Some(token_info.expires_in),
-            }
+        let access_token = AccessToken::renew(inner, None, Some(token_scope), req.remote_ip)?;
+        trc::event!(
+            Auth(trc::AuthEvent::Success),
+            AccountId = token_info.account_id,
+            Id = grant.id,
+            SpanId = req.session_id,
+            Details = "Authenticated with OAuth token",
+        );
+        Ok(Authenticated {
+            access_token,
+            expires_in: Some(token_info.expires_in),
         })
     }
 
-    async fn impersonated_account_id(&self, username: &Username) -> trc::Result<Option<u32>> {
+    pub async fn impersonated_account_id(&self, username: &Username) -> trc::Result<Option<u32>> {
         let address = username.address();
 
         if let Some(account_id) = self.account_id_from_email(address, false).await? {

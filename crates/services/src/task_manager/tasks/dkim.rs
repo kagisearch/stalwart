@@ -193,17 +193,23 @@ async fn dkim_management(
                         test_support::TEST_RSA_KEY.to_string()
                     }
                     DkimSignatureType::Dkim2MlDsa44 => {
-                        generate_dkim_private_key(algorithm).await.unwrap().unwrap()
+                        generate_dkim_private_key(algorithm, dkim.rsa_key_size)
+                            .await
+                            .unwrap()
+                            .unwrap()
                     }
                 }
             } else {
-                generate_dkim_private_key(algorithm).await.unwrap().unwrap()
+                generate_dkim_private_key(algorithm, dkim.rsa_key_size)
+                    .await
+                    .unwrap()
+                    .unwrap()
             }
         };
 
         // Generate new key and selector
         #[cfg(not(stalwart_tests))]
-        let secret = match generate_dkim_private_key(algorithm).await? {
+        let secret = match generate_dkim_private_key(algorithm, dkim.rsa_key_size).await? {
             Ok(secret) => secret,
             Err(err) => {
                 return Ok(Outcome::fatal(err));
@@ -220,8 +226,19 @@ async fn dkim_management(
 
         // Build key
         let private_key = SecretText::Text(SecretTextValue { secret });
+        let replaced = retiring_signatures
+            .iter()
+            .map(|key| &key.object)
+            .find(|key| key.object_type() == algorithm);
         let mut signature = match algorithm {
             DkimSignatureType::Dkim1Ed25519Sha256 | DkimSignatureType::Dkim1RsaSha256 => {
+                let settings = match replaced {
+                    Some(
+                        DkimSignature::Dkim1Ed25519Sha256(replaced)
+                        | DkimSignature::Dkim1RsaSha256(replaced),
+                    ) => replaced.clone(),
+                    _ => Dkim1Signature::default(),
+                };
                 let signature = Dkim1Signature {
                     stage: DkimRotationStage::Active,
                     domain_id: task.domain_id,
@@ -233,7 +250,9 @@ async fn dkim_management(
                     // SPDX-SnippetEnd
                     selector: selector.clone(),
                     private_key,
-                    ..Default::default()
+                    created_at: Default::default(),
+                    next_transition_at: None,
+                    ..settings
                 };
                 if algorithm == DkimSignatureType::Dkim1Ed25519Sha256 {
                     DkimSignature::Dkim1Ed25519Sha256(signature)
@@ -244,6 +263,14 @@ async fn dkim_management(
             DkimSignatureType::Dkim2Ed25519Sha256
             | DkimSignatureType::Dkim2RsaSha256
             | DkimSignatureType::Dkim2MlDsa44 => {
+                let settings = match replaced {
+                    Some(
+                        DkimSignature::Dkim2Ed25519Sha256(replaced)
+                        | DkimSignature::Dkim2RsaSha256(replaced)
+                        | DkimSignature::Dkim2MlDsa44(replaced),
+                    ) => replaced.clone(),
+                    _ => Dkim2Signature::default(),
+                };
                 let signature = Dkim2Signature {
                     stage: DkimRotationStage::Active,
                     domain_id: task.domain_id,
@@ -255,7 +282,9 @@ async fn dkim_management(
                     // SPDX-SnippetEnd
                     selector: selector.clone(),
                     private_key,
-                    ..Default::default()
+                    created_at: Default::default(),
+                    next_transition_at: None,
+                    ..settings
                 };
                 match algorithm {
                     DkimSignatureType::Dkim2Ed25519Sha256 => {
@@ -382,7 +411,19 @@ async fn dkim_management(
     // Publish signatures
     if let Some((updater, origin)) = &dns_updater {
         for signature in publish_signatures {
-            let record = generate_dkim_dns_record(&signature.object, &domain.name).await?;
+            let record = match generate_dkim_dns_record(&signature.object, &domain.name).await {
+                Ok(record) => record,
+                Err(err) => {
+                    append_error(
+                        &mut temporary_errors,
+                        format_args!(
+                            "Failed to build DKIM record for selector {}: {err}.",
+                            signature.object.selector()
+                        ),
+                    );
+                    continue;
+                }
+            };
             let dns_update::DnsRecord::TXT(txt_value) = &record.record else {
                 return Ok(Outcome::fatal("DKIM record must be a TXT record"));
             };

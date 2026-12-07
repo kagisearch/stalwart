@@ -8,14 +8,17 @@ use crate::{
     outbound::{client::BoxResponse, error::ClientError},
     queue::{Error, ErrorDetails, HostResponse, Status, UnexpectedResponse},
 };
-use common::config::{
-    server::ServerProtocol,
-    smtp::{
-        queue::{HostOrIp, MxConfig, RelayConfig},
-        resolver::MtaStsFailureKind,
+use common::{
+    TlsConnectors,
+    config::{
+        server::ServerProtocol,
+        smtp::{
+            oauth::RelayAuth,
+            queue::{HostOrIp, MxConfig, RelayConfig, RelayTlsConnectors},
+            resolver::MtaStsFailureKind,
+        },
     },
 };
-use directory::Credentials;
 use mail_auth::{DnssecStatus, IpLookupStrategy};
 use smtp_proto::{Response, Severity};
 use std::{borrow::Cow, net::IpAddr};
@@ -337,7 +340,12 @@ impl NextHop<'_> {
     }
 
     #[inline(always)]
-    fn credentials(&self) -> Option<&Credentials> {
+    pub fn allows_ip(&self, ip: &IpAddr) -> bool {
+        self.allow_loopback() || !is_local_ip(ip)
+    }
+
+    #[inline(always)]
+    fn relay_auth(&self) -> Option<&RelayAuth> {
         match self {
             NextHop::MX { .. } => None,
             NextHop::Relay(host) => host.auth.as_ref(),
@@ -354,6 +362,18 @@ impl NextHop<'_> {
         match self {
             NextHop::MX { .. } => false,
             NextHop::Relay(host) => host.tls_allow_invalid_certs,
+        }
+    }
+
+    #[inline(always)]
+    fn tls_connectors(&self) -> Result<Option<&TlsConnectors>, &str> {
+        match self {
+            NextHop::MX { .. } => Ok(None),
+            NextHop::Relay(host) => match &host.tls_connectors {
+                RelayTlsConnectors::Default => Ok(None),
+                RelayTlsConnectors::Custom(connectors) => Ok(Some(connectors)),
+                RelayTlsConnectors::Invalid(reason) => Err(reason),
+            },
         }
     }
 
@@ -427,3 +447,13 @@ impl DeliveryResult {
         DeliveryResult::Account { status, rcpt_idx }
     }
 }
+
+fn is_local_ip(ip: &IpAddr) -> bool {
+    let ip = ip.to_canonical();
+    ip.is_loopback() || ip.is_unspecified()
+}
+
+#[cfg(all(test, stalwart_tests))]
+#[rustfmt::skip]
+#[path = "../../../../../stalwart-tests/unit/smtp/src/outbound/tests.rs"]
+mod tests;

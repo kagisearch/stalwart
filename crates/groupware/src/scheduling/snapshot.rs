@@ -11,12 +11,13 @@ use crate::scheduling::{
     RecurrenceId,
 };
 use ahash::AHashMap;
+use calcard::common::DateTimeResult;
 use calcard::icalendar::{
     ICalendar, ICalendarDuration, ICalendarParameterName, ICalendarParameterValue,
     ICalendarParticipationStatus, ICalendarProperty, ICalendarScheduleAgentValue, ICalendarValue,
     Uri,
 };
-use std::borrow::Borrow;
+use std::{borrow::Borrow, mem};
 
 pub fn itip_snapshot<'x, 'y>(
     ical: &'x ICalendar,
@@ -322,15 +323,19 @@ pub fn itip_snapshot<'x, 'y>(
                                     ItipEntryValue::Text(v.as_str())
                                 }
                                 ICalendarValue::PartialDateTime(date) => {
-                                    let tz = tz_resolver
-                                        .get_or_insert_with(|| ical.build_tz_resolver())
-                                        .resolve_or_default(tz_id);
+                                    let resolved = date.to_date_time();
+                                    let tz = match resolved.as_ref().and_then(DateTimeResult::tz) {
+                                        Some(tz) => tz,
+                                        None => tz_resolver
+                                            .get_or_insert_with(|| ical.build_tz_resolver())
+                                            .resolve_or_default(tz_id),
+                                    };
                                     ItipEntryValue::DateTime(ItipDateTime {
                                         date,
                                         tz_id,
                                         tz_code: tz.as_id(),
-                                        timestamp: date
-                                            .to_date_time_with_tz(tz)
+                                        timestamp: resolved
+                                            .and_then(|dt| dt.to_date_time_with_tz(tz))
                                             .map(|dt| dt.timestamp())
                                             .unwrap_or_else(|| {
                                                 date.to_timestamp().unwrap_or_default()
@@ -489,7 +494,7 @@ impl<'x> ItipSnapshots<'x> {
             });
         }
         if recurrence_id.this_and_future {
-            fields.extend(master.summary_fields(&ICalendarProperty::Rrule));
+            fields.extend(master.summary_fields(&ICalendarProperty::Rrule).take(1));
         }
 
         instance
@@ -608,18 +613,19 @@ impl<'x> ItipSnapshot<'x> {
         skip_fields: &[ItipField],
     ) -> Vec<ItipField> {
         let mut fields = Vec::with_capacity(6);
+        let mut has_rrule = false;
 
         for entry in &self.entries {
-            if matches!(
-                entry.name,
+            let is_summary_field = match entry.name {
                 ICalendarProperty::Summary
-                    | ICalendarProperty::Description
-                    | ICalendarProperty::Dtstart
-                    | ICalendarProperty::Location
-                    | ICalendarProperty::Conference
-                    | ICalendarProperty::Rrule
-            ) && let Some(value) = entry.value.to_summary_value()
-            {
+                | ICalendarProperty::Description
+                | ICalendarProperty::Dtstart
+                | ICalendarProperty::Location
+                | ICalendarProperty::Conference => true,
+                ICalendarProperty::Rrule => !mem::replace(&mut has_rrule, true),
+                _ => false,
+            };
+            if is_summary_field && let Some(value) = entry.value.to_summary_value() {
                 fields.push(ItipField {
                     name: entry.name.clone(),
                     value,

@@ -4,10 +4,13 @@
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
 
-use crate::{inbound::auth::SaslToken, queue::QueueId};
+use crate::{
+    inbound::auth::SaslToken,
+    queue::{QueueId, RCPT_REWRITTEN},
+};
 use common::{
     Inner, Server,
-    auth::AccountInfo,
+    auth::{AccessToken, AccountInfo},
     config::smtp::auth::VerifyStrategy,
     expr::{Bump, Variable, if_block::IfBlock},
     network::{ServerInstance, SessionStream, asn::AsnGeoLookupResult, memory::MemoryReservation},
@@ -80,6 +83,7 @@ pub struct SessionData {
     pub remote_port: u16,
     pub asn_geo_data: AsnGeoLookupResult,
     pub helo_domain: String,
+    pub helo_domains: usize,
 
     pub mail_from: Option<SessionAddress>,
     pub rcpt_to: Vec<SessionAddress>,
@@ -90,6 +94,7 @@ pub struct SessionData {
     pub message_memory: Option<MemoryReservation>,
 
     pub authenticated_as: Option<AccountInfo>,
+    pub access_token: Option<AccessToken>,
     pub auth_errors: usize,
     // Set once this connection has counted toward the port scanner ban, so a
     // single bad connection is one strike however many lines it sends.
@@ -166,9 +171,11 @@ impl SessionData {
             remote_port,
             asn_geo_data,
             helo_domain: String::new(),
+            helo_domains: 0,
             mail_from: None,
             rcpt_to: Vec::new(),
             authenticated_as: None,
+            access_token: None,
             priority: 0,
             valid_until: Instant::now(),
             rcpt_errors: 0,
@@ -304,6 +311,7 @@ impl SessionData {
             session_id,
             asn_geo_data: AsnGeoLookupResult::default(),
             helo_domain: "localhost".into(),
+            helo_domains: 0,
             mail_from,
             rcpt_to,
             rcpt_errors: 0,
@@ -312,6 +320,7 @@ impl SessionData {
             message_size: 0,
             message_memory: None,
             authenticated_as: Some(authenticated_as),
+            access_token: None,
             auth_errors: 0,
             scan_strike: false,
             priority: 0,
@@ -331,12 +340,23 @@ impl SessionData {
 impl SessionAddress {
     pub fn new(address: String) -> Self {
         let address_lcase = address.to_lowercase();
+        Self::with_lcase(address, address_lcase)
+    }
+
+    pub fn with_lcase(address: String, address_lcase: String) -> Self {
         SessionAddress {
             domain: address_lcase.domain_part().into(),
             address_lcase,
             address,
             flags: 0,
             dsn_info: None,
+        }
+    }
+
+    pub fn mark_rewritten(&mut self, received: String) {
+        if self.flags & RCPT_REWRITTEN == 0 {
+            self.flags |= RCPT_REWRITTEN;
+            self.dsn_info = Some(received);
         }
     }
 

@@ -5,7 +5,10 @@
  */
 
 use crate::{
-    config::{mailstore::jmap::JmapConfig, metadata::MetadataConfig},
+    config::{
+        mailstore::jmap::{BLOB_MAX_DATA_SOURCES, JmapConfig},
+        metadata::MetadataConfig,
+    },
     storage::dav::{
         FORBIDDEN_FILE_NAME_CHARS, FORBIDDEN_FILE_NODE_NAMES, MAX_DAV_FILE_NAME_LEN,
         MAX_FILE_NODE_DEPTH,
@@ -63,6 +66,10 @@ impl JmapConfig {
         let email = bp.setting_infallible::<Email>().await;
         self.capabilities.session.append(
             Capability::Mail,
+            Capabilities::Empty(EmptyCapabilities::default()),
+        );
+        self.capabilities.session.append(
+            Capability::MailShare,
             Capabilities::Empty(EmptyCapabilities::default()),
         );
         self.capabilities.account.insert(
@@ -243,6 +250,15 @@ impl JmapConfig {
             }),
         );
 
+        self.capabilities.session.append(
+            Capability::Mdn,
+            Capabilities::Empty(EmptyCapabilities::default()),
+        );
+        self.capabilities.account.insert(
+            Capability::Mdn,
+            Capabilities::Empty(EmptyCapabilities::default()),
+        );
+
         // Add vacation response capabilities
         self.capabilities.session.append(
             Capability::VacationResponse,
@@ -297,8 +313,8 @@ impl JmapConfig {
         self.capabilities.account.insert(
             Capability::Blob,
             Capabilities::Blob(BlobCapabilities {
-                max_size_blob_set: (self.request_max_size as u64 * 3 / 4) - 512,
-                max_data_sources: self.request_max_calls as u64,
+                max_size_blob_set: self.upload_max_size as u64,
+                max_data_sources: BLOB_MAX_DATA_SOURCES as u64,
                 supported_type_names: vec![
                     DataType::Email,
                     DataType::Thread,

@@ -1,6 +1,6 @@
 [package]
 name = "common"
-version = "1.0.3"
+version = "1.2.4"
 edition = "2024"
 build = "build.rs"
 
@@ -17,17 +17,17 @@ registry = { path = "../registry" }
 crypto = { path = "../crypto" }
 jmap_proto = { path = "../jmap-proto" }
 sieve-rs = { path = "../sieve", features = ["serde"] }
-mail-parser = { version = "1.0", features = ["full_encoding"] } 
+mail-parser = { version = "1.0.4", features = ["full_encoding"] } 
 mail-builder = { version = "2.0" }
-mail-auth = { version = "0.15.1", features = ["generate", "arc"] }
+mail-auth = { version = "0.17.0", features = ["generate", "arc"] }
 smtp-report = { path = "../smtp-report" }
 smtp-proto = { path = "../smtp-proto", features = ["rkyv"] }
-dns-update = { version = "0.6" }
+dns-update = { version = "0.6.5" }
 calcard = { path = "../calcard", features = ["rkyv"] }
-ahash = { version = "0.8.12", features = ["serde"] }
+ahash = { version = "0.8.14", features = ["serde"] }
 parking_lot = "0.13.0"
 proxy-header = { version = "0.1.3", features = ["tokio"] }
-arc-swap = "1.9.3"
+arc-swap = "1.9.5"
 rustls = { version = "0.23.46", default-features = false, features = ["std", "aws_lc_rs", "tls12"] }
 rustls-pemfile = "2.2"
 rustls-pki-types = { version = "1" }
@@ -40,12 +40,15 @@ rcgen = { version = "0.14", default-features = false, features = ["crypto", "pem
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "http2", "stream"]}
 serde = { version = "1.0", features = ["derive"]}
 serde_json = { version = "1.0", features = ["raw_value"] }
+form_urlencoded = "1.2.3"
 encodify = "1.0"
 x509-parser = "0.18"
 pem = "4.0"
-jiff = "0.2.38"
-hyper = { version = "1.12.0", features = ["server", "http1", "http2"] }
+jiff = "1.0.3"
+hyper = { version = "1.13.0", features = ["server", "http1", "http2"] }
 imagesize = "0.15"
+image = { version = "0.25", default-features = false, features = ["png", "webp"], optional = true }
+resvg = { version = "0.50", default-features = false, optional = true }
 sha1 = "0.11"
 sha2 = "0.11"
 siphasher = "1"
@@ -53,16 +56,15 @@ md5 = "0.8.1"
 whatlang = "0.18"
 idna = "1.1"
 decancer = "4.0.0"
-unicode-security = "0.1.2"
+unicode-security = "0.1.3"
 infer = "0.22"
 bincode = { version = "2.0.1", features = ["serde"] }
-hostname = "0.4.2"
-zip = "9.1"
-xxhash-rust = { version = "0.8.19", features = ["xxh3"] }
+zip = "9.8"
+xxhash-rust = { version = "0.8.21", features = ["xxh3"] }
 psl = "2"
 aes-gcm-siv = "0.12.1"
-jsonwebtoken = { version = "11.1.0", features = ["aws_lc_rs"] }
-rsa = "0.9.10"
+jsonwebtoken = { version = "12.0.0", features = ["aws_lc_rs"] }
+rsa = "0.10.0"
 p256 = { version = "0.14", features = ["ecdh", "ecdsa", "pkcs8", "pem"] }
 p384 = { version = "0.14", features = ["ecdh"] }
 hashify = "0.3"
@@ -79,10 +81,10 @@ zxcvbn = "3.1.1"
 pkcs8 = { version = "0.11.0", features = ["alloc", "std"] }
 quick-xml = "0.42"
 percent-encoding = "2.3.2"
-bumpalo = { version = "3.20.3", features = ["collections"] }
-regex-automata = { version = "0.4.18", default-features = false, features = ["std", "syntax", "meta", "nfa-pikevm", "nfa-backtrack", "hybrid", "dfa-onepass", "perf-inline", "perf-literal", "unicode"] }
+bumpalo = { version = "3.20.4", features = ["collections"] }
+regex-automata = { version = "0.4.19", default-features = false, features = ["std", "syntax", "meta", "nfa-pikevm", "nfa-backtrack", "hybrid", "dfa-onepass", "perf-inline", "perf-literal", "unicode"] }
 memchr = "2.8.3"
-itoa = "1.0.18"
+itoa = "1.0.19"
 zmij = "1.0.23"
 
 [target.'cfg(unix)'.dependencies]
@@ -93,17 +95,19 @@ libc = "0.2.191"
 sd-notify = "0.5"
 
 [target.'cfg(stalwart_tests)'.dependencies]
-dns-update = { version = "0.6", features = ["test_provider"] }
+dns-update = { version = "0.6.5", features = ["test_provider"] }
 
 [features]
 dev_mode = []
-enterprise = ["store/enterprise", "utils/enterprise", "trc/enterprise", "telemetry/enterprise", "directory/enterprise", "coordinator/enterprise", "registry/enterprise", "jmap_proto/enterprise"]
+exchange = ["store/exchange"]
+enterprise = ["store/enterprise", "utils/enterprise", "trc/enterprise", "telemetry/enterprise", "directory/enterprise", "coordinator/enterprise", "registry/enterprise", "jmap_proto/enterprise", "dep:image", "dep:resvg"]
 foundation = []
 redis = ["store/redis"]
+keep = ["store/keep"]
 
 [dev-dependencies]
 tokio = { version = "1.54", features = ["full"] }
-regex = "1.13.1"
+regex = "1.13.2"
 
 [build-dependencies]
 built = { version = "0.7", features = ["git2"] }

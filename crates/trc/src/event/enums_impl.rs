@@ -56,6 +56,7 @@ impl EventType {
             b"auth.error" => EventType::Auth(AuthEvent::Error),
             b"auth.warning" => EventType::Auth(AuthEvent::Warning),
             b"auth.credential-expired" => EventType::Auth(AuthEvent::CredentialExpired),
+            b"auth.unavailable" => EventType::Auth(AuthEvent::Unavailable),
             b"cache.miss" => EventType::Cache(CacheEvent::Miss),
             b"cache.hit" => EventType::Cache(CacheEvent::Hit),
             b"cache.stale" => EventType::Cache(CacheEvent::Stale),
@@ -66,6 +67,7 @@ impl EventType {
             b"cache.swap-miss" => EventType::Cache(CacheEvent::SwapMiss),
             b"cache.swap-write" => EventType::Cache(CacheEvent::SwapWrite),
             b"cache.swap-error" => EventType::Cache(CacheEvent::SwapError),
+            b"cache.swap-skip" => EventType::Cache(CacheEvent::SwapSkip),
             b"cache.swap-metrics" => EventType::Cache(CacheEvent::SwapMetrics),
             b"cache.swap-flush" => EventType::Cache(CacheEvent::SwapFlush),
             b"calendar.rule-expansion-error" => EventType::Calendar(CalendarEvent::RuleExpansionError),
@@ -218,6 +220,7 @@ impl EventType {
             b"imap.delete-mailbox" => EventType::Imap(ImapEvent::DeleteMailbox),
             b"imap.rename-mailbox" => EventType::Imap(ImapEvent::RenameMailbox),
             b"imap.enable" => EventType::Imap(ImapEvent::Enable),
+            b"imap.compress" => EventType::Imap(ImapEvent::Compress),
             b"imap.expunge" => EventType::Imap(ImapEvent::Expunge),
             b"imap.fetch" => EventType::Imap(ImapEvent::Fetch),
             b"imap.idle-start" => EventType::Imap(ImapEvent::IdleStart),
@@ -604,6 +607,7 @@ impl EventType {
             b"spf.none" => EventType::Spf(SpfEvent::None),
             b"store.assert-value-failed" => EventType::Store(StoreEvent::AssertValueFailed),
             b"store.foundationdb-error" => EventType::Store(StoreEvent::FoundationdbError),
+            b"store.foundationdb-cluster-opened" => EventType::Store(StoreEvent::FoundationdbClusterOpened),
             b"store.mysql-error" => EventType::Store(StoreEvent::MysqlError),
             b"store.postgresql-error" => EventType::Store(StoreEvent::PostgresqlError),
             b"store.rocksdb-error" => EventType::Store(StoreEvent::RocksdbError),
@@ -612,6 +616,7 @@ impl EventType {
             b"store.elasticsearch-error" => EventType::Store(StoreEvent::ElasticsearchError),
             b"store.meilisearch-error" => EventType::Store(StoreEvent::MeilisearchError),
             b"store.redis-error" => EventType::Store(StoreEvent::RedisError),
+            b"store.keep-error" => EventType::Store(StoreEvent::KeepError),
             b"store.s3-error" => EventType::Store(StoreEvent::S3Error),
             b"store.azure-error" => EventType::Store(StoreEvent::AzureError),
             b"store.filesystem-error" => EventType::Store(StoreEvent::FilesystemError),
@@ -640,6 +645,12 @@ impl EventType {
             b"store.blob-store-purged" => EventType::Store(StoreEvent::BlobStorePurged),
             b"store.blob-store-recoded" => EventType::Store(StoreEvent::BlobStoreRecoded),
             b"store.data-store-purged" => EventType::Store(StoreEvent::DataStorePurged),
+            b"store.data-store-backed-up" => EventType::Store(StoreEvent::DataStoreBackedUp),
+            b"store.blob-mirror-down" => EventType::Store(StoreEvent::BlobMirrorDown),
+            b"store.blob-mirror-up" => EventType::Store(StoreEvent::BlobMirrorUp),
+            b"store.blob-mirror-timeout" => EventType::Store(StoreEvent::BlobMirrorTimeout),
+            b"store.blob-mirror-repair" => EventType::Store(StoreEvent::BlobMirrorRepair),
+            b"store.blob-mirror-lost" => EventType::Store(StoreEvent::BlobMirrorLost),
             b"task-manager.task-acquired" => EventType::TaskManager(TaskManagerEvent::TaskAcquired),
             b"task-manager.task-queued" => EventType::TaskManager(TaskManagerEvent::TaskQueued),
             b"task-manager.task-scheduled" => EventType::TaskManager(TaskManagerEvent::TaskScheduled),
@@ -655,6 +666,7 @@ impl EventType {
             b"task-manager.manager-started" => EventType::TaskManager(TaskManagerEvent::ManagerStarted),
             b"telemetry.alert-event" => EventType::Telemetry(TelemetryEvent::AlertEvent),
             b"telemetry.alert-message" => EventType::Telemetry(TelemetryEvent::AlertMessage),
+            b"telemetry.alert-error" => EventType::Telemetry(TelemetryEvent::AlertError),
             b"telemetry.log-error" => EventType::Telemetry(TelemetryEvent::LogError),
             b"telemetry.webhook-error" => EventType::Telemetry(TelemetryEvent::WebhookError),
             b"telemetry.otel-exporter-error" => EventType::Telemetry(TelemetryEvent::OtelExporterError),
@@ -735,6 +747,7 @@ impl EventType {
             b"auth.error" => EventType::Auth(AuthEvent::Error),
             b"auth.warning" => EventType::Auth(AuthEvent::Warning),
             b"auth.credential-expired" => EventType::Auth(AuthEvent::CredentialExpired),
+            b"auth.unavailable" => EventType::Auth(AuthEvent::Unavailable),
             b"cache.miss" => EventType::Cache(CacheEvent::Miss),
             b"cache.hit" => EventType::Cache(CacheEvent::Hit),
             b"cache.stale" => EventType::Cache(CacheEvent::Stale),
@@ -745,6 +758,7 @@ impl EventType {
             b"cache.swap-miss" => EventType::Cache(CacheEvent::SwapMiss),
             b"cache.swap-write" => EventType::Cache(CacheEvent::SwapWrite),
             b"cache.swap-error" => EventType::Cache(CacheEvent::SwapError),
+            b"cache.swap-skip" => EventType::Cache(CacheEvent::SwapSkip),
             b"cache.swap-metrics" => EventType::Cache(CacheEvent::SwapMetrics),
             b"cache.swap-flush" => EventType::Cache(CacheEvent::SwapFlush),
             b"calendar.rule-expansion-error" => EventType::Calendar(CalendarEvent::RuleExpansionError),
@@ -897,6 +911,7 @@ impl EventType {
             b"imap.delete-mailbox" => EventType::Imap(ImapEvent::DeleteMailbox),
             b"imap.rename-mailbox" => EventType::Imap(ImapEvent::RenameMailbox),
             b"imap.enable" => EventType::Imap(ImapEvent::Enable),
+            b"imap.compress" => EventType::Imap(ImapEvent::Compress),
             b"imap.expunge" => EventType::Imap(ImapEvent::Expunge),
             b"imap.fetch" => EventType::Imap(ImapEvent::Fetch),
             b"imap.idle-start" => EventType::Imap(ImapEvent::IdleStart),
@@ -1269,6 +1284,7 @@ impl EventType {
             b"spf.none" => EventType::Spf(SpfEvent::None),
             b"store.assert-value-failed" => EventType::Store(StoreEvent::AssertValueFailed),
             b"store.foundationdb-error" => EventType::Store(StoreEvent::FoundationdbError),
+            b"store.foundationdb-cluster-opened" => EventType::Store(StoreEvent::FoundationdbClusterOpened),
             b"store.mysql-error" => EventType::Store(StoreEvent::MysqlError),
             b"store.postgresql-error" => EventType::Store(StoreEvent::PostgresqlError),
             b"store.rocksdb-error" => EventType::Store(StoreEvent::RocksdbError),
@@ -1277,6 +1293,7 @@ impl EventType {
             b"store.elasticsearch-error" => EventType::Store(StoreEvent::ElasticsearchError),
             b"store.meilisearch-error" => EventType::Store(StoreEvent::MeilisearchError),
             b"store.redis-error" => EventType::Store(StoreEvent::RedisError),
+            b"store.keep-error" => EventType::Store(StoreEvent::KeepError),
             b"store.s3-error" => EventType::Store(StoreEvent::S3Error),
             b"store.azure-error" => EventType::Store(StoreEvent::AzureError),
             b"store.filesystem-error" => EventType::Store(StoreEvent::FilesystemError),
@@ -1305,6 +1322,7 @@ impl EventType {
             b"store.blob-store-purged" => EventType::Store(StoreEvent::BlobStorePurged),
             b"store.blob-store-recoded" => EventType::Store(StoreEvent::BlobStoreRecoded),
             b"store.data-store-purged" => EventType::Store(StoreEvent::DataStorePurged),
+            b"store.data-store-backed-up" => EventType::Store(StoreEvent::DataStoreBackedUp),
             b"task-manager.task-acquired" => EventType::TaskManager(TaskManagerEvent::TaskAcquired),
             b"task-manager.task-queued" => EventType::TaskManager(TaskManagerEvent::TaskQueued),
             b"task-manager.task-scheduled" => EventType::TaskManager(TaskManagerEvent::TaskScheduled),
@@ -1409,6 +1427,7 @@ impl EventType {
             EventType::Auth(AuthEvent::Error) => "auth.error",
             EventType::Auth(AuthEvent::Warning) => "auth.warning",
             EventType::Auth(AuthEvent::CredentialExpired) => "auth.credential-expired",
+            EventType::Auth(AuthEvent::Unavailable) => "auth.unavailable",
             EventType::Cache(CacheEvent::Miss) => "cache.miss",
             EventType::Cache(CacheEvent::Hit) => "cache.hit",
             EventType::Cache(CacheEvent::Stale) => "cache.stale",
@@ -1419,6 +1438,7 @@ impl EventType {
             EventType::Cache(CacheEvent::SwapMiss) => "cache.swap-miss",
             EventType::Cache(CacheEvent::SwapWrite) => "cache.swap-write",
             EventType::Cache(CacheEvent::SwapError) => "cache.swap-error",
+            EventType::Cache(CacheEvent::SwapSkip) => "cache.swap-skip",
             EventType::Cache(CacheEvent::SwapMetrics) => "cache.swap-metrics",
             EventType::Cache(CacheEvent::SwapFlush) => "cache.swap-flush",
             EventType::Calendar(CalendarEvent::RuleExpansionError) => {
@@ -1597,6 +1617,7 @@ impl EventType {
             EventType::Imap(ImapEvent::DeleteMailbox) => "imap.delete-mailbox",
             EventType::Imap(ImapEvent::RenameMailbox) => "imap.rename-mailbox",
             EventType::Imap(ImapEvent::Enable) => "imap.enable",
+            EventType::Imap(ImapEvent::Compress) => "imap.compress",
             EventType::Imap(ImapEvent::Expunge) => "imap.expunge",
             EventType::Imap(ImapEvent::Fetch) => "imap.fetch",
             EventType::Imap(ImapEvent::IdleStart) => "imap.idle-start",
@@ -2129,6 +2150,9 @@ impl EventType {
             EventType::Spf(SpfEvent::None) => "spf.none",
             EventType::Store(StoreEvent::AssertValueFailed) => "store.assert-value-failed",
             EventType::Store(StoreEvent::FoundationdbError) => "store.foundationdb-error",
+            EventType::Store(StoreEvent::FoundationdbClusterOpened) => {
+                "store.foundationdb-cluster-opened"
+            }
             EventType::Store(StoreEvent::MysqlError) => "store.mysql-error",
             EventType::Store(StoreEvent::PostgresqlError) => "store.postgresql-error",
             EventType::Store(StoreEvent::RocksdbError) => "store.rocksdb-error",
@@ -2137,6 +2161,7 @@ impl EventType {
             EventType::Store(StoreEvent::ElasticsearchError) => "store.elasticsearch-error",
             EventType::Store(StoreEvent::MeilisearchError) => "store.meilisearch-error",
             EventType::Store(StoreEvent::RedisError) => "store.redis-error",
+            EventType::Store(StoreEvent::KeepError) => "store.keep-error",
             EventType::Store(StoreEvent::S3Error) => "store.s3-error",
             EventType::Store(StoreEvent::AzureError) => "store.azure-error",
             EventType::Store(StoreEvent::FilesystemError) => "store.filesystem-error",
@@ -2165,6 +2190,21 @@ impl EventType {
             EventType::Store(StoreEvent::BlobStorePurged) => "store.blob-store-purged",
             EventType::Store(StoreEvent::BlobStoreRecoded) => "store.blob-store-recoded",
             EventType::Store(StoreEvent::DataStorePurged) => "store.data-store-purged",
+            EventType::Store(StoreEvent::DataStoreBackedUp) => "store.data-store-backed-up",
+            // SPDX-SnippetBegin
+            // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+            // SPDX-License-Identifier: LicenseRef-SEL
+            #[cfg(feature = "enterprise")]
+            EventType::Store(StoreEvent::BlobMirrorDown) => "store.blob-mirror-down",
+            #[cfg(feature = "enterprise")]
+            EventType::Store(StoreEvent::BlobMirrorUp) => "store.blob-mirror-up",
+            #[cfg(feature = "enterprise")]
+            EventType::Store(StoreEvent::BlobMirrorTimeout) => "store.blob-mirror-timeout",
+            #[cfg(feature = "enterprise")]
+            EventType::Store(StoreEvent::BlobMirrorRepair) => "store.blob-mirror-repair",
+            #[cfg(feature = "enterprise")]
+            EventType::Store(StoreEvent::BlobMirrorLost) => "store.blob-mirror-lost",
+            // SPDX-SnippetEnd
             EventType::TaskManager(TaskManagerEvent::TaskAcquired) => "task-manager.task-acquired",
             EventType::TaskManager(TaskManagerEvent::TaskQueued) => "task-manager.task-queued",
             EventType::TaskManager(TaskManagerEvent::TaskScheduled) => {
@@ -2193,6 +2233,8 @@ impl EventType {
             EventType::Telemetry(TelemetryEvent::AlertEvent) => "telemetry.alert-event",
             #[cfg(feature = "enterprise")]
             EventType::Telemetry(TelemetryEvent::AlertMessage) => "telemetry.alert-message",
+            #[cfg(feature = "enterprise")]
+            EventType::Telemetry(TelemetryEvent::AlertError) => "telemetry.alert-error",
             // SPDX-SnippetEnd
             EventType::Telemetry(TelemetryEvent::LogError) => "telemetry.log-error",
             EventType::Telemetry(TelemetryEvent::WebhookError) => "telemetry.webhook-error",
@@ -2300,6 +2342,7 @@ impl EventType {
             EventType::Auth(AuthEvent::Error) => 29,
             EventType::Auth(AuthEvent::Warning) => 578,
             EventType::Auth(AuthEvent::CredentialExpired) => 260,
+            EventType::Auth(AuthEvent::Unavailable) => 674,
             EventType::Cache(CacheEvent::Miss) => 45,
             EventType::Cache(CacheEvent::Hit) => 46,
             EventType::Cache(CacheEvent::Stale) => 47,
@@ -2310,6 +2353,7 @@ impl EventType {
             EventType::Cache(CacheEvent::SwapMiss) => 595,
             EventType::Cache(CacheEvent::SwapWrite) => 596,
             EventType::Cache(CacheEvent::SwapError) => 597,
+            EventType::Cache(CacheEvent::SwapSkip) => 671,
             EventType::Cache(CacheEvent::SwapMetrics) => 598,
             EventType::Cache(CacheEvent::SwapFlush) => 599,
             EventType::Calendar(CalendarEvent::RuleExpansionError) => 559,
@@ -2462,6 +2506,7 @@ impl EventType {
             EventType::Imap(ImapEvent::DeleteMailbox) => 150,
             EventType::Imap(ImapEvent::RenameMailbox) => 169,
             EventType::Imap(ImapEvent::Enable) => 151,
+            EventType::Imap(ImapEvent::Compress) => 680,
             EventType::Imap(ImapEvent::Expunge) => 153,
             EventType::Imap(ImapEvent::Fetch) => 154,
             EventType::Imap(ImapEvent::IdleStart) => 157,
@@ -2608,11 +2653,11 @@ impl EventType {
             EventType::MtaHook(MtaHookEvent::ActionReject) => 291,
             EventType::MtaHook(MtaHookEvent::ActionQuarantine) => 290,
             EventType::MtaHook(MtaHookEvent::Error) => 292,
-            EventType::DeliveryHook(DeliveryHookEvent::ActionAccept) => 670,
-            EventType::DeliveryHook(DeliveryHookEvent::ActionDiscard) => 671,
-            EventType::DeliveryHook(DeliveryHookEvent::ActionReject) => 672,
-            EventType::DeliveryHook(DeliveryHookEvent::ActionQuarantine) => 673,
-            EventType::DeliveryHook(DeliveryHookEvent::Error) => 674,
+            EventType::DeliveryHook(DeliveryHookEvent::ActionAccept) => 682,
+            EventType::DeliveryHook(DeliveryHookEvent::ActionDiscard) => 683,
+            EventType::DeliveryHook(DeliveryHookEvent::ActionReject) => 684,
+            EventType::DeliveryHook(DeliveryHookEvent::ActionQuarantine) => 685,
+            EventType::DeliveryHook(DeliveryHookEvent::Error) => 686,
             EventType::MtaSts(MtaStsEvent::Authorized) => 293,
             EventType::MtaSts(MtaStsEvent::NotAuthorized) => 295,
             EventType::MtaSts(MtaStsEvent::PolicyFetch) => 296,
@@ -2874,6 +2919,7 @@ impl EventType {
             EventType::Spf(SpfEvent::None) => 483,
             EventType::Store(StoreEvent::AssertValueFailed) => 488,
             EventType::Store(StoreEvent::FoundationdbError) => 501,
+            EventType::Store(StoreEvent::FoundationdbClusterOpened) => 672,
             EventType::Store(StoreEvent::MysqlError) => 505,
             EventType::Store(StoreEvent::PostgresqlError) => 510,
             EventType::Store(StoreEvent::RocksdbError) => 512,
@@ -2882,6 +2928,7 @@ impl EventType {
             EventType::Store(StoreEvent::ElasticsearchError) => 499,
             EventType::Store(StoreEvent::MeilisearchError) => 573,
             EventType::Store(StoreEvent::RedisError) => 511,
+            EventType::Store(StoreEvent::KeepError) => 670,
             EventType::Store(StoreEvent::S3Error) => 513,
             EventType::Store(StoreEvent::AzureError) => 542,
             EventType::Store(StoreEvent::FilesystemError) => 500,
@@ -2910,6 +2957,21 @@ impl EventType {
             EventType::Store(StoreEvent::BlobStorePurged) => 353,
             EventType::Store(StoreEvent::BlobStoreRecoded) => 669,
             EventType::Store(StoreEvent::DataStorePurged) => 352,
+            EventType::Store(StoreEvent::DataStoreBackedUp) => 673,
+            // SPDX-SnippetBegin
+            // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+            // SPDX-License-Identifier: LicenseRef-SEL
+            #[cfg(feature = "enterprise")]
+            EventType::Store(StoreEvent::BlobMirrorDown) => 675,
+            #[cfg(feature = "enterprise")]
+            EventType::Store(StoreEvent::BlobMirrorUp) => 676,
+            #[cfg(feature = "enterprise")]
+            EventType::Store(StoreEvent::BlobMirrorTimeout) => 677,
+            #[cfg(feature = "enterprise")]
+            EventType::Store(StoreEvent::BlobMirrorRepair) => 678,
+            #[cfg(feature = "enterprise")]
+            EventType::Store(StoreEvent::BlobMirrorLost) => 679,
+            // SPDX-SnippetEnd
             EventType::TaskManager(TaskManagerEvent::TaskAcquired) => 561,
             EventType::TaskManager(TaskManagerEvent::TaskQueued) => 133,
             EventType::TaskManager(TaskManagerEvent::TaskScheduled) => 354,
@@ -2930,6 +2992,8 @@ impl EventType {
             EventType::Telemetry(TelemetryEvent::AlertEvent) => 531,
             #[cfg(feature = "enterprise")]
             EventType::Telemetry(TelemetryEvent::AlertMessage) => 349,
+            #[cfg(feature = "enterprise")]
+            EventType::Telemetry(TelemetryEvent::AlertError) => 681,
             // SPDX-SnippetEnd
             EventType::Telemetry(TelemetryEvent::LogError) => 518,
             EventType::Telemetry(TelemetryEvent::WebhookError) => 522,
@@ -3027,6 +3091,7 @@ impl EventType {
             29 => Some(EventType::Auth(AuthEvent::Error)),
             578 => Some(EventType::Auth(AuthEvent::Warning)),
             260 => Some(EventType::Auth(AuthEvent::CredentialExpired)),
+            674 => Some(EventType::Auth(AuthEvent::Unavailable)),
             45 => Some(EventType::Cache(CacheEvent::Miss)),
             46 => Some(EventType::Cache(CacheEvent::Hit)),
             47 => Some(EventType::Cache(CacheEvent::Stale)),
@@ -3037,6 +3102,7 @@ impl EventType {
             595 => Some(EventType::Cache(CacheEvent::SwapMiss)),
             596 => Some(EventType::Cache(CacheEvent::SwapWrite)),
             597 => Some(EventType::Cache(CacheEvent::SwapError)),
+            671 => Some(EventType::Cache(CacheEvent::SwapSkip)),
             598 => Some(EventType::Cache(CacheEvent::SwapMetrics)),
             599 => Some(EventType::Cache(CacheEvent::SwapFlush)),
             559 => Some(EventType::Calendar(CalendarEvent::RuleExpansionError)),
@@ -3189,6 +3255,7 @@ impl EventType {
             150 => Some(EventType::Imap(ImapEvent::DeleteMailbox)),
             169 => Some(EventType::Imap(ImapEvent::RenameMailbox)),
             151 => Some(EventType::Imap(ImapEvent::Enable)),
+            680 => Some(EventType::Imap(ImapEvent::Compress)),
             153 => Some(EventType::Imap(ImapEvent::Expunge)),
             154 => Some(EventType::Imap(ImapEvent::Fetch)),
             157 => Some(EventType::Imap(ImapEvent::IdleStart)),
@@ -3353,11 +3420,11 @@ impl EventType {
             291 => Some(EventType::MtaHook(MtaHookEvent::ActionReject)),
             290 => Some(EventType::MtaHook(MtaHookEvent::ActionQuarantine)),
             292 => Some(EventType::MtaHook(MtaHookEvent::Error)),
-            670 => Some(EventType::DeliveryHook(DeliveryHookEvent::ActionAccept)),
-            671 => Some(EventType::DeliveryHook(DeliveryHookEvent::ActionDiscard)),
-            672 => Some(EventType::DeliveryHook(DeliveryHookEvent::ActionReject)),
-            673 => Some(EventType::DeliveryHook(DeliveryHookEvent::ActionQuarantine)),
-            674 => Some(EventType::DeliveryHook(DeliveryHookEvent::Error)),
+            682 => Some(EventType::DeliveryHook(DeliveryHookEvent::ActionAccept)),
+            683 => Some(EventType::DeliveryHook(DeliveryHookEvent::ActionDiscard)),
+            684 => Some(EventType::DeliveryHook(DeliveryHookEvent::ActionReject)),
+            685 => Some(EventType::DeliveryHook(DeliveryHookEvent::ActionQuarantine)),
+            686 => Some(EventType::DeliveryHook(DeliveryHookEvent::Error)),
             293 => Some(EventType::MtaSts(MtaStsEvent::Authorized)),
             295 => Some(EventType::MtaSts(MtaStsEvent::NotAuthorized)),
             296 => Some(EventType::MtaSts(MtaStsEvent::PolicyFetch)),
@@ -3639,6 +3706,7 @@ impl EventType {
             483 => Some(EventType::Spf(SpfEvent::None)),
             488 => Some(EventType::Store(StoreEvent::AssertValueFailed)),
             501 => Some(EventType::Store(StoreEvent::FoundationdbError)),
+            672 => Some(EventType::Store(StoreEvent::FoundationdbClusterOpened)),
             505 => Some(EventType::Store(StoreEvent::MysqlError)),
             510 => Some(EventType::Store(StoreEvent::PostgresqlError)),
             512 => Some(EventType::Store(StoreEvent::RocksdbError)),
@@ -3647,6 +3715,7 @@ impl EventType {
             499 => Some(EventType::Store(StoreEvent::ElasticsearchError)),
             573 => Some(EventType::Store(StoreEvent::MeilisearchError)),
             511 => Some(EventType::Store(StoreEvent::RedisError)),
+            670 => Some(EventType::Store(StoreEvent::KeepError)),
             513 => Some(EventType::Store(StoreEvent::S3Error)),
             542 => Some(EventType::Store(StoreEvent::AzureError)),
             500 => Some(EventType::Store(StoreEvent::FilesystemError)),
@@ -3675,6 +3744,21 @@ impl EventType {
             353 => Some(EventType::Store(StoreEvent::BlobStorePurged)),
             669 => Some(EventType::Store(StoreEvent::BlobStoreRecoded)),
             352 => Some(EventType::Store(StoreEvent::DataStorePurged)),
+            673 => Some(EventType::Store(StoreEvent::DataStoreBackedUp)),
+            // SPDX-SnippetBegin
+            // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+            // SPDX-License-Identifier: LicenseRef-SEL
+            #[cfg(feature = "enterprise")]
+            675 => Some(EventType::Store(StoreEvent::BlobMirrorDown)),
+            #[cfg(feature = "enterprise")]
+            676 => Some(EventType::Store(StoreEvent::BlobMirrorUp)),
+            #[cfg(feature = "enterprise")]
+            677 => Some(EventType::Store(StoreEvent::BlobMirrorTimeout)),
+            #[cfg(feature = "enterprise")]
+            678 => Some(EventType::Store(StoreEvent::BlobMirrorRepair)),
+            #[cfg(feature = "enterprise")]
+            679 => Some(EventType::Store(StoreEvent::BlobMirrorLost)),
+            // SPDX-SnippetEnd
             561 => Some(EventType::TaskManager(TaskManagerEvent::TaskAcquired)),
             133 => Some(EventType::TaskManager(TaskManagerEvent::TaskQueued)),
             354 => Some(EventType::TaskManager(TaskManagerEvent::TaskScheduled)),
@@ -3695,6 +3779,8 @@ impl EventType {
             531 => Some(EventType::Telemetry(TelemetryEvent::AlertEvent)),
             #[cfg(feature = "enterprise")]
             349 => Some(EventType::Telemetry(TelemetryEvent::AlertMessage)),
+            #[cfg(feature = "enterprise")]
+            681 => Some(EventType::Telemetry(TelemetryEvent::AlertError)),
             // SPDX-SnippetEnd
             518 => Some(EventType::Telemetry(TelemetryEvent::LogError)),
             522 => Some(EventType::Telemetry(TelemetryEvent::WebhookError)),
@@ -3789,6 +3875,7 @@ impl EventType {
             EventType::Store(StoreEvent::ElasticsearchError) => Level::Error,
             EventType::Store(StoreEvent::MeilisearchError) => Level::Error,
             EventType::Store(StoreEvent::RedisError) => Level::Error,
+            EventType::Store(StoreEvent::KeepError) => Level::Error,
             EventType::Store(StoreEvent::S3Error) => Level::Error,
             EventType::Store(StoreEvent::AzureError) => Level::Error,
             EventType::Store(StoreEvent::FilesystemError) => Level::Error,
@@ -3801,6 +3888,12 @@ impl EventType {
             EventType::Store(StoreEvent::NotSupported) => Level::Error,
             EventType::Store(StoreEvent::UnexpectedError) => Level::Error,
             EventType::Store(StoreEvent::CryptoError) => Level::Error,
+            // SPDX-SnippetBegin
+            // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+            // SPDX-License-Identifier: LicenseRef-SEL
+            #[cfg(feature = "enterprise")]
+            EventType::Store(StoreEvent::BlobMirrorLost) => Level::Error,
+            // SPDX-SnippetEnd
             EventType::Tls(TlsEvent::NotConfigured) => Level::Error,
             EventType::Acme(AcmeEvent::AuthStart) => Level::Info,
             EventType::Acme(AcmeEvent::AuthPending) => Level::Info,
@@ -3821,6 +3914,7 @@ impl EventType {
             // SPDX-SnippetEnd
             EventType::Auth(AuthEvent::Success) => Level::Info,
             EventType::Auth(AuthEvent::ClientRegistration) => Level::Info,
+            EventType::Cache(CacheEvent::SwapSkip) => Level::Info,
             EventType::Calendar(CalendarEvent::AlarmSent) => Level::Info,
             EventType::Calendar(CalendarEvent::ItipMessageSent) => Level::Info,
             EventType::Calendar(CalendarEvent::ItipMessageReceived) => Level::Info,
@@ -4028,9 +4122,19 @@ impl EventType {
             EventType::Spam(SpamEvent::ModelNotReady) => Level::Info,
             EventType::Spam(SpamEvent::ModelNotFound) => Level::Info,
             EventType::Spam(SpamEvent::RulesUpdated) => Level::Info,
+            EventType::Store(StoreEvent::FoundationdbClusterOpened) => Level::Info,
             EventType::Store(StoreEvent::BlobStorePurged) => Level::Info,
             EventType::Store(StoreEvent::BlobStoreRecoded) => Level::Info,
             EventType::Store(StoreEvent::DataStorePurged) => Level::Info,
+            EventType::Store(StoreEvent::DataStoreBackedUp) => Level::Info,
+            // SPDX-SnippetBegin
+            // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+            // SPDX-License-Identifier: LicenseRef-SEL
+            #[cfg(feature = "enterprise")]
+            EventType::Store(StoreEvent::BlobMirrorUp) => Level::Info,
+            #[cfg(feature = "enterprise")]
+            EventType::Store(StoreEvent::BlobMirrorRepair) => Level::Info,
+            // SPDX-SnippetEnd
             EventType::TaskManager(TaskManagerEvent::TaskQueued) => Level::Info,
             EventType::TaskManager(TaskManagerEvent::TaskScheduled) => Level::Info,
             EventType::TaskManager(TaskManagerEvent::TaskExpired) => Level::Info,
@@ -4098,6 +4202,7 @@ impl EventType {
             EventType::Ai(AiEvent::BreakerOpen) => Level::Warn,
             // SPDX-SnippetEnd
             EventType::Auth(AuthEvent::TooManyAttempts) => Level::Warn,
+            EventType::Auth(AuthEvent::Unavailable) => Level::Warn,
             EventType::Cache(CacheEvent::SwapError) => Level::Warn,
             EventType::Calendar(CalendarEvent::AlarmFailed) => Level::Warn,
             EventType::Cluster(ClusterEvent::SubscriberDisconnected) => Level::Warn,
@@ -4151,6 +4256,14 @@ impl EventType {
             EventType::Spam(SpamEvent::TrainSampleNotFound) => Level::Warn,
             EventType::Store(StoreEvent::HttpStoreError) => Level::Warn,
             EventType::Store(StoreEvent::BlobMissingMarker) => Level::Warn,
+            // SPDX-SnippetBegin
+            // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+            // SPDX-License-Identifier: LicenseRef-SEL
+            #[cfg(feature = "enterprise")]
+            EventType::Store(StoreEvent::BlobMirrorDown) => Level::Warn,
+            #[cfg(feature = "enterprise")]
+            EventType::Store(StoreEvent::BlobMirrorTimeout) => Level::Warn,
+            // SPDX-SnippetEnd
             EventType::TaskManager(TaskManagerEvent::TaskFailed) => Level::Warn,
             EventType::TaskManager(TaskManagerEvent::TaskStalled) => Level::Warn,
             // SPDX-SnippetBegin
@@ -4158,6 +4271,8 @@ impl EventType {
             // SPDX-License-Identifier: LicenseRef-SEL
             #[cfg(feature = "enterprise")]
             EventType::Telemetry(TelemetryEvent::AlertEvent) => Level::Warn,
+            #[cfg(feature = "enterprise")]
+            EventType::Telemetry(TelemetryEvent::AlertError) => Level::Warn,
             // SPDX-SnippetEnd
             EventType::Telemetry(TelemetryEvent::LogError) => Level::Warn,
             EventType::Telemetry(TelemetryEvent::WebhookError) => Level::Warn,
@@ -4224,6 +4339,7 @@ impl EventType {
             EventType::Auth(AuthEvent::Error) => "Authentication error",
             EventType::Auth(AuthEvent::Warning) => "Authentication warning",
             EventType::Auth(AuthEvent::CredentialExpired) => "Credential expired",
+            EventType::Auth(AuthEvent::Unavailable) => "Authentication backend unavailable",
             EventType::Cache(CacheEvent::Miss) => "Cache miss",
             EventType::Cache(CacheEvent::Hit) => "Cache hit",
             EventType::Cache(CacheEvent::Stale) => "Cache is stale",
@@ -4234,6 +4350,7 @@ impl EventType {
             EventType::Cache(CacheEvent::SwapMiss) => "Cache snapshot unavailable",
             EventType::Cache(CacheEvent::SwapWrite) => "Cache snapshot written",
             EventType::Cache(CacheEvent::SwapError) => "Cache swap tier error",
+            EventType::Cache(CacheEvent::SwapSkip) => "Cache snapshot skipped",
             EventType::Cache(CacheEvent::SwapMetrics) => "Cache swap metrics",
             EventType::Cache(CacheEvent::SwapFlush) => "Cache swap flushed",
             EventType::Calendar(CalendarEvent::RuleExpansionError) => {
@@ -4414,6 +4531,7 @@ impl EventType {
             EventType::Imap(ImapEvent::DeleteMailbox) => "IMAP DELETE mailbox command",
             EventType::Imap(ImapEvent::RenameMailbox) => "IMAP RENAME mailbox command",
             EventType::Imap(ImapEvent::Enable) => "IMAP ENABLE command",
+            EventType::Imap(ImapEvent::Compress) => "IMAP COMPRESS command",
             EventType::Imap(ImapEvent::Expunge) => "IMAP EXPUNGE command",
             EventType::Imap(ImapEvent::Fetch) => "IMAP FETCH command",
             EventType::Imap(ImapEvent::IdleStart) => "IMAP IDLE start",
@@ -4952,6 +5070,9 @@ impl EventType {
                 "Another process modified the record"
             }
             EventType::Store(StoreEvent::FoundationdbError) => "FoundationDB error",
+            EventType::Store(StoreEvent::FoundationdbClusterOpened) => {
+                "FoundationDB cluster opened"
+            }
             EventType::Store(StoreEvent::MysqlError) => "MySQL error",
             EventType::Store(StoreEvent::PostgresqlError) => "PostgreSQL error",
             EventType::Store(StoreEvent::RocksdbError) => "RocksDB error",
@@ -4960,6 +5081,7 @@ impl EventType {
             EventType::Store(StoreEvent::ElasticsearchError) => "ElasticSearch error",
             EventType::Store(StoreEvent::MeilisearchError) => "Meilisearch error",
             EventType::Store(StoreEvent::RedisError) => "Redis error",
+            EventType::Store(StoreEvent::KeepError) => "Stalwart Keep error",
             EventType::Store(StoreEvent::S3Error) => "S3 error",
             EventType::Store(StoreEvent::AzureError) => "Azure error",
             EventType::Store(StoreEvent::FilesystemError) => "Filesystem error",
@@ -4988,6 +5110,21 @@ impl EventType {
             EventType::Store(StoreEvent::BlobStorePurged) => "Blob store purge completed",
             EventType::Store(StoreEvent::BlobStoreRecoded) => "Blob store shard recoded",
             EventType::Store(StoreEvent::DataStorePurged) => "Data store purge completed",
+            EventType::Store(StoreEvent::DataStoreBackedUp) => "Data store backup completed",
+            // SPDX-SnippetBegin
+            // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+            // SPDX-License-Identifier: LicenseRef-SEL
+            #[cfg(feature = "enterprise")]
+            EventType::Store(StoreEvent::BlobMirrorDown) => "Mirrored blob store side down",
+            #[cfg(feature = "enterprise")]
+            EventType::Store(StoreEvent::BlobMirrorUp) => "Mirrored blob store side recovered",
+            #[cfg(feature = "enterprise")]
+            EventType::Store(StoreEvent::BlobMirrorTimeout) => "Mirrored blob store side timed out",
+            #[cfg(feature = "enterprise")]
+            EventType::Store(StoreEvent::BlobMirrorRepair) => "Mirrored blob store repaired",
+            #[cfg(feature = "enterprise")]
+            EventType::Store(StoreEvent::BlobMirrorLost) => "Blob missing from both mirror sides",
+            // SPDX-SnippetEnd
             EventType::TaskManager(TaskManagerEvent::TaskAcquired) => "Task acquired from queue",
             EventType::TaskManager(TaskManagerEvent::TaskQueued) => "Task queued for processing",
             EventType::TaskManager(TaskManagerEvent::TaskScheduled) => {
@@ -5014,6 +5151,8 @@ impl EventType {
             EventType::Telemetry(TelemetryEvent::AlertEvent) => "Alert event triggered",
             #[cfg(feature = "enterprise")]
             EventType::Telemetry(TelemetryEvent::AlertMessage) => "Alert message sent",
+            #[cfg(feature = "enterprise")]
+            EventType::Telemetry(TelemetryEvent::AlertError) => "Alert notification failed",
             // SPDX-SnippetEnd
             EventType::Telemetry(TelemetryEvent::LogError) => "Log collector error",
             EventType::Telemetry(TelemetryEvent::WebhookError) => "Webhook collector error",
@@ -5083,6 +5222,9 @@ impl EventType {
             EventType::Auth(AuthEvent::ClientRegistration) => "Authentication error",
             EventType::Auth(AuthEvent::Error) => "Authentication error",
             EventType::Auth(AuthEvent::CredentialExpired) => "Credential expired",
+            EventType::Auth(AuthEvent::Unavailable) => {
+                "Authentication service temporarily unavailable, please try again later"
+            }
             EventType::Cache(CacheEvent::Miss) => "Cache miss",
             EventType::Cache(CacheEvent::Hit) => "Cache hit",
             EventType::Cache(CacheEvent::Stale) => "Cache stale",
@@ -5093,6 +5235,7 @@ impl EventType {
             EventType::Cache(CacheEvent::SwapMiss) => "Cache snapshot unavailable",
             EventType::Cache(CacheEvent::SwapWrite) => "Cache snapshot written",
             EventType::Cache(CacheEvent::SwapError) => "Cache swap error",
+            EventType::Cache(CacheEvent::SwapSkip) => "Cache snapshot skipped",
             EventType::Cache(CacheEvent::SwapMetrics) => "Cache swap metrics",
             EventType::Cache(CacheEvent::SwapFlush) => "Cache swap flushed",
             EventType::Imap(ImapEvent::ConnectionStart) => "IMAP error",
@@ -5111,6 +5254,7 @@ impl EventType {
             EventType::Imap(ImapEvent::DeleteMailbox) => "IMAP error",
             EventType::Imap(ImapEvent::RenameMailbox) => "IMAP error",
             EventType::Imap(ImapEvent::Enable) => "IMAP error",
+            EventType::Imap(ImapEvent::Compress) => "IMAP error",
             EventType::Imap(ImapEvent::Expunge) => "IMAP error",
             EventType::Imap(ImapEvent::Fetch) => "IMAP error",
             EventType::Imap(ImapEvent::IdleStart) => "IMAP error",
@@ -5341,6 +5485,9 @@ impl EventType {
                 "Another process has modified the value"
             }
             EventType::Store(StoreEvent::FoundationdbError) => "FoundationDB error",
+            EventType::Store(StoreEvent::FoundationdbClusterOpened) => {
+                "FoundationDB cluster opened"
+            }
             EventType::Store(StoreEvent::MysqlError) => "MySQL error",
             EventType::Store(StoreEvent::PostgresqlError) => "PostgreSQL error",
             EventType::Store(StoreEvent::RocksdbError) => "RocksDB error",
@@ -5349,6 +5496,7 @@ impl EventType {
             EventType::Store(StoreEvent::ElasticsearchError) => "ElasticSearch error",
             EventType::Store(StoreEvent::MeilisearchError) => "Store error",
             EventType::Store(StoreEvent::RedisError) => "Redis error",
+            EventType::Store(StoreEvent::KeepError) => "Stalwart Keep error",
             EventType::Store(StoreEvent::S3Error) => "S3 error",
             EventType::Store(StoreEvent::AzureError) => "Azure error",
             EventType::Store(StoreEvent::FilesystemError) => "Filesystem error",
@@ -5373,6 +5521,26 @@ impl EventType {
             EventType::Store(StoreEvent::LdapQuery) => "Store error",
             EventType::Store(StoreEvent::LdapWarning) => "Store error",
             EventType::Store(StoreEvent::HttpStoreFetch) => "Store error",
+            // SPDX-SnippetBegin
+            // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+            // SPDX-License-Identifier: LicenseRef-SEL
+            #[cfg(feature = "enterprise")]
+            EventType::Store(StoreEvent::BlobMirrorDown) => "Mirrored blob store side is down",
+            #[cfg(feature = "enterprise")]
+            EventType::Store(StoreEvent::BlobMirrorUp) => "Mirrored blob store side is up",
+            #[cfg(feature = "enterprise")]
+            EventType::Store(StoreEvent::BlobMirrorTimeout) => {
+                "Mirrored blob store operation timed out"
+            }
+            #[cfg(feature = "enterprise")]
+            EventType::Store(StoreEvent::BlobMirrorRepair) => {
+                "Mirrored blob store repair batch completed"
+            }
+            #[cfg(feature = "enterprise")]
+            EventType::Store(StoreEvent::BlobMirrorLost) => {
+                "Blob missing from both sides of the mirrored blob store"
+            }
+            // SPDX-SnippetEnd
             _ => "Internal Server Error",
         }
     }
@@ -5939,6 +6107,16 @@ impl EventType {
             EventType::Store(StoreEvent::BlobRead) => "stalwart.store.blob_read",
             EventType::Store(StoreEvent::BlobWrite) => "stalwart.store.blob_write",
             EventType::Store(StoreEvent::BlobDelete) => "stalwart.store.blob_delete",
+            // SPDX-SnippetBegin
+            // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+            // SPDX-License-Identifier: LicenseRef-SEL
+            #[cfg(feature = "enterprise")]
+            EventType::Store(StoreEvent::BlobMirrorDown) => "stalwart.store.blob_mirror_down",
+            #[cfg(feature = "enterprise")]
+            EventType::Store(StoreEvent::BlobMirrorTimeout) => "stalwart.store.blob_mirror_timeout",
+            #[cfg(feature = "enterprise")]
+            EventType::Store(StoreEvent::BlobMirrorLost) => "stalwart.store.blob_mirror_lost",
+            // SPDX-SnippetEnd
             EventType::TaskManager(TaskManagerEvent::TaskFailed) => {
                 "stalwart.task_manager.task_failed"
             }
@@ -6679,6 +6857,18 @@ impl EventType {
             EventType::Store(StoreEvent::BlobRead) => "stalwart_store_blob_read_total",
             EventType::Store(StoreEvent::BlobWrite) => "stalwart_store_blob_write_total",
             EventType::Store(StoreEvent::BlobDelete) => "stalwart_store_blob_delete_total",
+            // SPDX-SnippetBegin
+            // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+            // SPDX-License-Identifier: LicenseRef-SEL
+            #[cfg(feature = "enterprise")]
+            EventType::Store(StoreEvent::BlobMirrorDown) => "stalwart_store_blob_mirror_down_total",
+            #[cfg(feature = "enterprise")]
+            EventType::Store(StoreEvent::BlobMirrorTimeout) => {
+                "stalwart_store_blob_mirror_timeout_total"
+            }
+            #[cfg(feature = "enterprise")]
+            EventType::Store(StoreEvent::BlobMirrorLost) => "stalwart_store_blob_mirror_lost_total",
+            // SPDX-SnippetEnd
             EventType::TaskManager(TaskManagerEvent::TaskFailed) => {
                 "stalwart_task_manager_task_failed_total"
             }
@@ -6783,6 +6973,7 @@ impl EventType {
             EventType::Auth(AuthEvent::Error),
             EventType::Auth(AuthEvent::Warning),
             EventType::Auth(AuthEvent::CredentialExpired),
+            EventType::Auth(AuthEvent::Unavailable),
             EventType::Cache(CacheEvent::Miss),
             EventType::Cache(CacheEvent::Hit),
             EventType::Cache(CacheEvent::Stale),
@@ -6793,6 +6984,7 @@ impl EventType {
             EventType::Cache(CacheEvent::SwapMiss),
             EventType::Cache(CacheEvent::SwapWrite),
             EventType::Cache(CacheEvent::SwapError),
+            EventType::Cache(CacheEvent::SwapSkip),
             EventType::Cache(CacheEvent::SwapMetrics),
             EventType::Cache(CacheEvent::SwapFlush),
             EventType::Calendar(CalendarEvent::RuleExpansionError),
@@ -6945,6 +7137,7 @@ impl EventType {
             EventType::Imap(ImapEvent::DeleteMailbox),
             EventType::Imap(ImapEvent::RenameMailbox),
             EventType::Imap(ImapEvent::Enable),
+            EventType::Imap(ImapEvent::Compress),
             EventType::Imap(ImapEvent::Expunge),
             EventType::Imap(ImapEvent::Fetch),
             EventType::Imap(ImapEvent::IdleStart),
@@ -7357,6 +7550,7 @@ impl EventType {
             EventType::Spf(SpfEvent::None),
             EventType::Store(StoreEvent::AssertValueFailed),
             EventType::Store(StoreEvent::FoundationdbError),
+            EventType::Store(StoreEvent::FoundationdbClusterOpened),
             EventType::Store(StoreEvent::MysqlError),
             EventType::Store(StoreEvent::PostgresqlError),
             EventType::Store(StoreEvent::RocksdbError),
@@ -7365,6 +7559,7 @@ impl EventType {
             EventType::Store(StoreEvent::ElasticsearchError),
             EventType::Store(StoreEvent::MeilisearchError),
             EventType::Store(StoreEvent::RedisError),
+            EventType::Store(StoreEvent::KeepError),
             EventType::Store(StoreEvent::S3Error),
             EventType::Store(StoreEvent::AzureError),
             EventType::Store(StoreEvent::FilesystemError),
@@ -7393,6 +7588,21 @@ impl EventType {
             EventType::Store(StoreEvent::BlobStorePurged),
             EventType::Store(StoreEvent::BlobStoreRecoded),
             EventType::Store(StoreEvent::DataStorePurged),
+            EventType::Store(StoreEvent::DataStoreBackedUp),
+            // SPDX-SnippetBegin
+            // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+            // SPDX-License-Identifier: LicenseRef-SEL
+            #[cfg(feature = "enterprise")]
+            EventType::Store(StoreEvent::BlobMirrorDown),
+            #[cfg(feature = "enterprise")]
+            EventType::Store(StoreEvent::BlobMirrorUp),
+            #[cfg(feature = "enterprise")]
+            EventType::Store(StoreEvent::BlobMirrorTimeout),
+            #[cfg(feature = "enterprise")]
+            EventType::Store(StoreEvent::BlobMirrorRepair),
+            #[cfg(feature = "enterprise")]
+            EventType::Store(StoreEvent::BlobMirrorLost),
+            // SPDX-SnippetEnd
             EventType::TaskManager(TaskManagerEvent::TaskAcquired),
             EventType::TaskManager(TaskManagerEvent::TaskQueued),
             EventType::TaskManager(TaskManagerEvent::TaskScheduled),
@@ -7413,6 +7623,8 @@ impl EventType {
             EventType::Telemetry(TelemetryEvent::AlertEvent),
             #[cfg(feature = "enterprise")]
             EventType::Telemetry(TelemetryEvent::AlertMessage),
+            #[cfg(feature = "enterprise")]
+            EventType::Telemetry(TelemetryEvent::AlertError),
             // SPDX-SnippetEnd
             EventType::Telemetry(TelemetryEvent::LogError),
             EventType::Telemetry(TelemetryEvent::WebhookError),
@@ -7850,6 +8062,9 @@ impl MetricType {
             b"store.blob-read" => MetricType::StoreBlobRead,
             b"store.blob-write" => MetricType::StoreBlobWrite,
             b"store.blob-delete" => MetricType::StoreBlobDelete,
+            b"store.blob-mirror-down" => MetricType::StoreBlobMirrorDown,
+            b"store.blob-mirror-timeout" => MetricType::StoreBlobMirrorTimeout,
+            b"store.blob-mirror-lost" => MetricType::StoreBlobMirrorLost,
             b"task-manager.pending" => MetricType::TaskManagerPending,
             b"task-manager.due" => MetricType::TaskManagerDue,
             b"task-manager.task-failed" => MetricType::TaskManagerTaskFailed,
@@ -8684,6 +8899,16 @@ impl MetricType {
             MetricType::StoreBlobRead => "store.blob-read",
             MetricType::StoreBlobWrite => "store.blob-write",
             MetricType::StoreBlobDelete => "store.blob-delete",
+            // SPDX-SnippetBegin
+            // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+            // SPDX-License-Identifier: LicenseRef-SEL
+            #[cfg(feature = "enterprise")]
+            MetricType::StoreBlobMirrorDown => "store.blob-mirror-down",
+            #[cfg(feature = "enterprise")]
+            MetricType::StoreBlobMirrorTimeout => "store.blob-mirror-timeout",
+            #[cfg(feature = "enterprise")]
+            MetricType::StoreBlobMirrorLost => "store.blob-mirror-lost",
+            // SPDX-SnippetEnd
             MetricType::TaskManagerPending => "task-manager.pending",
             MetricType::TaskManagerDue => "task-manager.due",
             MetricType::TaskManagerTaskFailed => "task-manager.task-failed",
@@ -9118,6 +9343,16 @@ impl MetricType {
             MetricType::StoreBlobRead => 309,
             MetricType::StoreBlobWrite => 310,
             MetricType::StoreBlobDelete => 311,
+            // SPDX-SnippetBegin
+            // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+            // SPDX-License-Identifier: LicenseRef-SEL
+            #[cfg(feature = "enterprise")]
+            MetricType::StoreBlobMirrorDown => 399,
+            #[cfg(feature = "enterprise")]
+            MetricType::StoreBlobMirrorTimeout => 400,
+            #[cfg(feature = "enterprise")]
+            MetricType::StoreBlobMirrorLost => 401,
+            // SPDX-SnippetEnd
             MetricType::TaskManagerPending => 363,
             MetricType::TaskManagerDue => 364,
             MetricType::TaskManagerTaskFailed => 361,
@@ -9550,6 +9785,16 @@ impl MetricType {
             309 => Some(MetricType::StoreBlobRead),
             310 => Some(MetricType::StoreBlobWrite),
             311 => Some(MetricType::StoreBlobDelete),
+            // SPDX-SnippetBegin
+            // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+            // SPDX-License-Identifier: LicenseRef-SEL
+            #[cfg(feature = "enterprise")]
+            399 => Some(MetricType::StoreBlobMirrorDown),
+            #[cfg(feature = "enterprise")]
+            400 => Some(MetricType::StoreBlobMirrorTimeout),
+            #[cfg(feature = "enterprise")]
+            401 => Some(MetricType::StoreBlobMirrorLost),
+            // SPDX-SnippetEnd
             363 => Some(MetricType::TaskManagerPending),
             364 => Some(MetricType::TaskManagerDue),
             361 => Some(MetricType::TaskManagerTaskFailed),
@@ -9934,6 +10179,16 @@ impl MetricType {
             MetricType::StoreBlobRead => 491,
             MetricType::StoreBlobWrite => 492,
             MetricType::StoreBlobDelete => 489,
+            // SPDX-SnippetBegin
+            // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+            // SPDX-License-Identifier: LicenseRef-SEL
+            #[cfg(feature = "enterprise")]
+            MetricType::StoreBlobMirrorDown => 675,
+            #[cfg(feature = "enterprise")]
+            MetricType::StoreBlobMirrorTimeout => 677,
+            #[cfg(feature = "enterprise")]
+            MetricType::StoreBlobMirrorLost => 679,
+            // SPDX-SnippetEnd
             MetricType::TaskManagerTaskFailed => 570,
             MetricType::TaskManagerTaskRetry => 48,
             MetricType::TaskManagerTaskStalled => 651,
@@ -10386,6 +10641,16 @@ impl MetricType {
             MetricType::StoreBlobRead => "Blob read operation",
             MetricType::StoreBlobWrite => "Blob write operation",
             MetricType::StoreBlobDelete => "Blob delete operation",
+            // SPDX-SnippetBegin
+            // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+            // SPDX-License-Identifier: LicenseRef-SEL
+            #[cfg(feature = "enterprise")]
+            MetricType::StoreBlobMirrorDown => "Mirrored blob store side down",
+            #[cfg(feature = "enterprise")]
+            MetricType::StoreBlobMirrorTimeout => "Mirrored blob store side timed out",
+            #[cfg(feature = "enterprise")]
+            MetricType::StoreBlobMirrorLost => "Blob missing from both mirror sides",
+            // SPDX-SnippetEnd
             MetricType::TaskManagerPending => "Tasks queued in the task manager",
             MetricType::TaskManagerDue => "Tasks due for execution that have not run yet",
             MetricType::TaskManagerTaskFailed => "Task failed permanently",
@@ -10788,6 +11053,9 @@ impl MetricType {
             | MetricType::AiSpamSkipped
             | MetricType::AiBreakerOpen
             | MetricType::LimitTenantQuota
+            | MetricType::StoreBlobMirrorDown
+            | MetricType::StoreBlobMirrorTimeout
+            | MetricType::StoreBlobMirrorLost
             | MetricType::TelemetryAlertEvent
             | MetricType::TelemetryAlertMessage => "count",
             // SPDX-SnippetEnd
@@ -11488,6 +11756,16 @@ impl MetricType {
             MetricType::StoreBlobRead,
             MetricType::StoreBlobWrite,
             MetricType::StoreBlobDelete,
+            // SPDX-SnippetBegin
+            // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+            // SPDX-License-Identifier: LicenseRef-SEL
+            #[cfg(feature = "enterprise")]
+            MetricType::StoreBlobMirrorDown,
+            #[cfg(feature = "enterprise")]
+            MetricType::StoreBlobMirrorTimeout,
+            #[cfg(feature = "enterprise")]
+            MetricType::StoreBlobMirrorLost,
+            // SPDX-SnippetEnd
             MetricType::TaskManagerPending,
             MetricType::TaskManagerDue,
             MetricType::TaskManagerTaskFailed,
@@ -11623,6 +11901,7 @@ impl Key {
             b"confidence" => Key::Confidence,
             b"tier" => Key::Tier,
             b"fingerprint" => Key::Fingerprint,
+            b"subject" => Key::Subject,
         }
         .copied()
     }
@@ -11721,6 +12000,7 @@ impl Key {
             b"resourceUid" => Key::ResourceUid,
             b"script" => Key::Script,
             b"fingerprint" => Key::Fingerprint,
+            b"subject" => Key::Subject,
         }
         .copied()
     }
@@ -11837,6 +12117,7 @@ impl Key {
             Key::Tier => "tier",
             // SPDX-SnippetEnd
             Key::Fingerprint => "fingerprint",
+            Key::Subject => "subject",
         }
     }
 
@@ -11956,11 +12237,12 @@ impl Key {
             95 => Some(Key::Tier),
             // SPDX-SnippetEnd
             96 => Some(Key::Fingerprint),
+            97 => Some(Key::Subject),
             _ => None,
         }
     }
 
-    pub const COUNT: usize = 97;
+    pub const COUNT: usize = 98;
 }
 
 impl serde::Serialize for Key {

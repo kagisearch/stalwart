@@ -10,6 +10,7 @@ use compact_str::{CompactString, ToCompactString, format_compact};
 
 use crate::*;
 use mail_auth::{arc::ArcError, dkim::DkimError, dkim2::Dkim2Error};
+use serde_json::error::Category;
 
 impl AsRef<EventType> for Error {
     fn as_ref(&self) -> &EventType {
@@ -203,6 +204,25 @@ impl EventType {
         self.reason(err).details("JSON deserialization failed")
     }
 
+    pub fn from_json_error_redacted(self, err: serde_json::Error) -> Error {
+        let category = match err.classify() {
+            Category::Io => "I/O",
+            Category::Syntax => "Syntax",
+            Category::Data => "Data",
+            Category::Eof => "EOF",
+        };
+        self.into_err()
+            .ctx(
+                Key::Reason,
+                format_compact!(
+                    "{category} error at line {}, column {}",
+                    err.line(),
+                    err.column()
+                ),
+            )
+            .details("JSON deserialization failed")
+    }
+
     pub fn from_http_error(self, err: reqwest::Error) -> Error {
         self.into_err()
             .ctx_opt(
@@ -228,6 +248,11 @@ impl From<mail_auth::Error> for Error {
             }
             mail_auth::Error::NoHeadersFound => {
                 EventType::MailAuth(MailAuthEvent::NoHeadersFound).into_err()
+            }
+            mail_auth::Error::BodyNotAvailable => {
+                EventType::MailAuth(MailAuthEvent::MissingParameters)
+                    .into_err()
+                    .details(err.to_compact_string())
             }
             mail_auth::Error::Io(details) => EventType::MailAuth(MailAuthEvent::Io)
                 .into_err()
@@ -268,6 +293,11 @@ impl From<mail_auth::Error> for Error {
                 mail_auth::DnsError::InvalidRecordType => {
                     EventType::MailAuth(MailAuthEvent::DnsInvalidRecordType).into_err()
                 }
+                mail_auth::DnsError::MultipleRecords => {
+                    EventType::MailAuth(MailAuthEvent::DnsInvalidRecordType)
+                        .into_err()
+                        .details(err.to_compact_string())
+                }
             },
             mail_auth::Error::Dkim(err) => EventType::Dkim(match err {
                 DkimError::UnsupportedVersion
@@ -275,7 +305,8 @@ impl From<mail_auth::Error> for Error {
                 | DkimError::UnsupportedCanonicalization
                 | DkimError::AuidMismatch
                 | DkimError::SignatureExpired
-                | DkimError::BodyLengthTag => DkimEvent::SignatureInvalid,
+                | DkimError::BodyLengthTag
+                | DkimError::FromNotSigned => DkimEvent::SignatureInvalid,
                 DkimError::UnsupportedKeyType | DkimError::PublicKeyRevoked => {
                     DkimEvent::PublicKeyError
                 }
@@ -301,6 +332,7 @@ impl From<mail_auth::Error> for Error {
                 | Dkim2Error::InstanceTagMissing { .. }
                 | Dkim2Error::InstanceNotSigned(_)
                 | Dkim2Error::InstanceDuplicateHash(_)
+                | Dkim2Error::InstanceDuplicated(_)
                 | Dkim2Error::UnknownHash { .. } => Dkim2Event::InstanceInvalid,
                 Dkim2Error::SignatureMissing(_)
                 | Dkim2Error::SignatureSyntax(_)
@@ -308,6 +340,9 @@ impl From<mail_auth::Error> for Error {
                 | Dkim2Error::SignatureTagUnexpected { .. }
                 | Dkim2Error::DuplicateSelector(_)
                 | Dkim2Error::TooManySelectors(_)
+                | Dkim2Error::SignatureDuplicated(_)
+                | Dkim2Error::ExplodedFirstSignature
+                | Dkim2Error::UnexpectedNextDomain(_)
                 | Dkim2Error::UnknownAlgorithm { .. } => Dkim2Event::SignatureInvalid,
                 Dkim2Error::SequenceGap(_)
                 | Dkim2Error::SequenceOverflow
@@ -323,12 +358,18 @@ impl From<mail_auth::Error> for Error {
                 | Dkim2Error::NextDomainMismatch(_)
                 | Dkim2Error::CustodyMailFromMismatch { .. }
                 | Dkim2Error::CustodyDomainMismatch { .. }
-                | Dkim2Error::FromNotAuthentic(_) => Dkim2Event::CustodyBroken,
+                | Dkim2Error::FromNotAuthentic(_)
+                | Dkim2Error::FromSubdomainForbidden { .. }
+                | Dkim2Error::FromMultipleAddresses(_)
+                | Dkim2Error::FromDomainLiteral(_)
+                | Dkim2Error::PolicyFetch { .. }
+                | Dkim2Error::PolicyMultiple { .. } => Dkim2Event::CustodyBroken,
                 Dkim2Error::PublicKeyFetch { .. }
                 | Dkim2Error::PublicKeyMissing { .. }
                 | Dkim2Error::PublicKeyMultiple { .. }
                 | Dkim2Error::PublicKeySyntax { .. }
                 | Dkim2Error::PublicKeyMalformed { .. }
+                | Dkim2Error::PublicKeyTooShort { .. }
                 | Dkim2Error::PublicKeyAlgorithmMismatch { .. }
                 | Dkim2Error::PublicKeyRevoked { .. } => Dkim2Event::PublicKeyError,
                 Dkim2Error::IncorrectSignature { .. } | Dkim2Error::NoSignatureGroupPassed(_) => {
@@ -340,6 +381,7 @@ impl From<mail_auth::Error> for Error {
                 Dkim2Error::InvalidJson(_)
                 | Dkim2Error::InvalidRecipe { .. }
                 | Dkim2Error::NullBodyRecipe(_)
+                | Dkim2Error::BodyNotAvailable(_)
                 | Dkim2Error::RecipeSyntax
                 | Dkim2Error::HeaderNotRepresentable
                 | Dkim2Error::BodyUnreconstructable => Dkim2Event::RecipeError,

@@ -2,6 +2,476 @@
 
 All notable changes to this project will be documented in this file. This project adheres to [Semantic Versioning](http://semver.org/).
 
+## [1.2.4] - 2026-12-07
+
+Upgrade instructions:
+
+- **Add the new permissions to the default roles.** Branding and messaging gateways need new permissions, which default roles created by an earlier version do not include:
+  - Administrator role: `sysBrandingGet`, `sysBrandingUpdate` and `sysMessagingGateway*`.
+
+  Add these permissions manually using the recovery administrator or restart the server once with the environment variable `STALWART_UPDATE_ROLE_PERMISSIONS=true` to add them, then remove the variable. See [Default roles on upgraded servers](https://stalw.art/docs/auth/authorization/permissions#default-roles-on-upgraded-servers) for details.
+- **Upgrade the WebUI to version 2.2.0**, which is required for the branding settings.
+
+## Added
+- Branding: 
+  - Server, tenant and domain branding for the login, consent, device and RSVP pages and for calendar invitation and alarm emails. 
+  - SVG and WebP logos are converted to PNG for emails. A brand without a usable image shows its display name instead.
+- Alerts: 
+  - Each metric alert has one notification channel: email, SMS, WhatsApp, Telegram, Matrix, Slack, webhook (Slack, Discord, Microsoft Teams, Google Chat or JSON, optionally HMAC-signed), ntfy, Gotify or PagerDuty.
+  - Messaging gateways for Twilio (SMS and WhatsApp templates), generic HTTP SMS, Telegram bots, Matrix, the WhatsApp Cloud API and Slack apps, each with an optional rate limit.
+- Configuration migrations run once at startup, tracked by a configuration version and guarded by a cluster lock.
+- Exchange: Apple Notes on macOS can create and edit notes over EWS.
+- Sieve: trusted functions `is_local_account`, `account_id` and `has_permission`, so an RCPT-stage script can refuse accounts without the `emailReceive` permission.
+
+## Changed
+- Groupware: folder names, UIDs and DAV resource names are kept unique with database claim keys instead of in-memory locks.
+- Branding: the `logo` settings of tenants, domains and the Enterprise settings move to their branding settings, and existing logos are migrated on first start.
+- Calendar: the `emailTemplate`, alarm `template` and `httpRsvpTemplate` overrides are removed. Emails and the RSVP page use the built-in templates with the configured branding.
+- Alerts: the `emailAlert` property is renamed `channel`. Existing email alerts keep working as the email channel, but JSON using the old name must be updated.
+- Exchange: ActiveSync devices see the Junk folder as "Junk Email", whatever its name on the server, so iOS Mail uses it as its spam folder.
+
+## Fixed
+- Exchange:
+  - One-off appointments added from ActiveSync devices that send their time zone as rules keep their named time zone instead of UTC.
+  - Mail sent with a From that holds only the account's own address gets the account's display name.
+  - Outlook for Mac can mark read, move and delete mail over EWS: an UpdateItem that also sets Importance or Sensitivity is no longer refused.
+- Calendar:
+  - Invitation, RSVP and alarm emails describe only the first recurrence rule and list each valid recurrence time, day, month and position once, so rules with many repeated or out-of-range values can no longer exhaust memory or flood the queue.
+  - Participant identities for addresses the account no longer owns are removed, so events organized after an address change send invitations again.
+- IMAP: pipelined FETCH responses to Apple Mail are returned in request order, so attachment downloads on iOS no longer fail.
+- JMAP:
+  - Uploads to an account the user does not own return 403 with a hint to upload to their own account, and unknown accounts return 404, instead of a generic 400.
+  - ShareNotification `name` holds the shared object's name, a requested `name` is no longer null, and the default properties list it once.
+- MTA:
+  - The live delivery test no longer connects to loopback addresses, and both it and the queue also refuse IPv4-mapped loopback and unspecified addresses (Reported by Vinay Sharma).
+  - Inbound DMARC, TLS and ARF report analysis bounds report parts, index words, ARF entries, zip directories and logged values, and runs off the async runtime, so crafted reports can no longer exhaust memory or stall SMTP sessions (Reported by helixnebulatech).
+- Search: new Elasticsearch indexes skip `From`, `To` and `Subject` values too long for a keyword term instead of rejecting the whole message.
+- WebUI: archived item fields set by the server are shown read-only, so users without the Impersonate permission can restore their archived items again.
+
+## [1.2.3] - 2026-12-03
+
+## Added
+- DKIM: configurable RSA key size for generated keys (`rsaKeySize`: 2048, 3072 or 4096 bits).
+- Archiving: deleted calendar events, contacts, files and Sieve scripts are archived and can be restored, each with its own retention setting.
+- Setup wizard: "Publish MX record and receive mail here" option, so a domain that receives mail elsewhere does not get MX, SPF, DMARC and MTA-STS records for this server.
+- MTA: users can send from sub-addresses of their own addresses (`jane+shop@example.com`) with `mustMatchSender` enabled.
+- Exchange: EWS folder permissions, so Outlook for Mac can view and change folder sharing.
+
+## Changed
+- Archiving: `archiveDeletedItemsFor` is renamed `archiveDeletedEmailsFor` and applies to email only. Stored settings are kept, but JSON using the old name must be updated.
+- Sieve: `sieve.unexpected-error` events include the `source` of the message that could not be queued.
+- DNS: automatic DNS management republishes the affected records when `mailExchangers`, `publishRecords`, `dnsServerId` or `origin` change (#3355).
+
+## Fixed
+- JMAP:
+  - Concurrent thread merges no longer swap messages between threads or leave some behind.
+  - `Blob/lookup` reports unparseable blob ids in `notFound`.
+  - `Quota/query` now applies filters, sorting and paging.
+  - `ShareNotification/query` handles `after` dates in the future and sorting by `created`.
+  - The Blob capability advertises the correct `maxDataSources` and `maxSizeBlobSet` limits.
+  - Destroying an email in a shared account requires `mayRemoveItems` on all its mailboxes (Reported by v380).
+  - `Mailbox/set` returns the stored name when it trims whitespace.
+  - WebSocket sessions answer a Close frame instead of dropping the connection.
+  - `ClassifySpam` and `TroubleshootDmarc` actions return an `id`, so `stalwart-cli` no longer fails with `created object missing id`.
+  - The session's `mayCreate*` flags are only `true` where the user has the matching create permission.
+  - Quotas are only listed for the capabilities named in `using`.
+- Exchange:
+  - EWS calendar items keep `AllowNewTimeProposal`, `IsResponseRequested` and their time zones, and get the default 15 minute reminder.
+  - MAPI: unsaved changes on one message handle are no longer visible through other handles.
+  - MAPI: the Microsoft Remote Connectivity Analyzer Mail Store test no longer fails with ecRpcFormat.
+  - MAPI: classic Outlook can accept meeting requests.
+  - EWS, ActiveSync and MAPI enforce the create, update and destroy permissions of app passwords, API keys and roles (Reported by v380).
+- Auth:
+  - Open sessions end when their OAuth grant is revoked or their app password or API key expires (Reported by v380).
+  - `auth.failed` events from OIDC, LDAP and SQL directories include the account name.
+- Calendar:
+  - `hideAttendees` is enforced over CalDAV, EWS and MAPI (Reported by v380).
+  - Concurrent creates with the same UID no longer store duplicate events or contacts.
+- WebDAV: `calendar-multiget` and `addressbook-multiget` return each resource once, so repeating an href can no longer inflate the response (Reported by Dmitry Shirokov).
+- Contacts: vCard `TYPE` values such as `INTERNET` are preserved, and vCard 3.0 `TYPE=PREF` converts to `pref`.
+- MTA:
+  - The failed-RCPT auto-ban counts only the connecting client's own failures (Reported by Dmitry Shirokov).
+  - Envelope addresses that need quoting are relayed quoted, and addresses with control characters are refused.
+  - Locally submitted messages with non-ASCII envelope addresses are relayed with `SMTPUTF8`.
+  - Oversized DMARC and TLS reports can no longer exhaust memory; reports above `maxInboundReportEntries` (100,000) are rejected (Reported by Dmitry Shirokov).
+- Registry: `#creation-id` references are accepted in `blobEncryptionKey`, `backupEncryptionKey` and `delegateIds`.
+- Storage: RocksDB backups and restores work when the database directory is a volume mount point, as in default Docker and script installs.
+- Search: crafted PDF attachments can no longer exhaust memory during indexing (Reported by Dmitry Shirokov).
+- Archiving: changing `archivedUntil` on an archived item no longer schedules a restore.
+- DKIM: signatures that do not cover `From` or that repeat a tag fail verification.
+- DNS: OVH no longer adds duplicate SPF records, and hosting.de, netcup and Route53 updates no longer fail.
+- Build:
+  - `--features foundationdb` at the workspace root no longer links `libfdb_c` (use `-p stalwart` or `stalwart/foundationdb`).
+  - The `directory` crate builds with a single SQL backend, and builds without `enterprise` skip SCIM.
+- IMAP: pipelined FETCH responses no longer corrupt large FETCH literals, which made Apple Mail drop the connection.
+
+## [1.2.2] - 2026-11-30
+
+After upgrading, update the spam filter rules to version 3.0.5 or later by running a `SpamFilterMaintenance` task with `maintenanceType` set to `updateRules`, so the new QR code tags are scored. SMTP relay routes configured with `authUsername` and `authSecret` must have their credentials re-entered in the new `auth` setting after upgrading, as the old fields are not carried over.
+
+## Added
+- Storage:
+  - Online backups of RocksDB and SQLite data stores, on a schedule or as a `backup` maintenance task, to a directory or to S3-compatible storage (write only), compressed and optionally encrypted with a SymmetricKey, with optional size or full verification (#490).
+  - Mirrored blob store, which keeps every blob in two blob stores of any type, such as two S3 providers or S3 and a filesystem.
+- Spam filter:
+  - QR codes in image attachments, inline images, `data:` URIs, HTML tables and Unicode block characters are decoded (#1034).
+  - Tenant admins can list, view and delete the spam training samples of accounts in their own tenant; adding samples for other accounts stays reserved to server administrators.
+  - With `trustReplies` enabled, an iMIP update, reply or cancellation about an event already in the recipient's calendars is kept out of Junk when it comes from an authenticated sender who is a participant of the stored event.
+- MTA: 
+  - Relay routes authenticate with OAuth 2.0 (XOAUTH2 or OAUTHBEARER) through the new `auth` setting.
+  - Expressions: `%` modulo operator, with the same precedence as `*` and `/`. (#2914).
+- JMAP:
+  - The maximum size of Identity `textSignature` and `htmlSignature` is now configurable with `maxSignatureSize` in the JMAP settings, and the default goes from 2 KB to 100 KB so signatures with an inline logo fit (#2478).
+  - Mailing lists can be listed read-only in `Principal/get` and `Principal/query` as `group` principals with their address and description, without members, when the new `listMailingLists` sharing setting (off by default).
+  - Blob downloads honour a single HTTP `Range` (`206` with `Content-Range`, or `416`) and carry a strong `ETag` checked by `If-Range`.
+- Server:
+  - `SIGHUP` reloads TLS certificates and settings on the local node, so `systemctl reload stalwart`, `docker kill -s HUP` or an ACME client deploy hook can pick up new certificate files without admin credentials or a restart (#352).
+  - A warning is printed at startup when `STALWART_RECOVERY_ADMIN` is set outside recovery mode, as a reminder that this administrator account bypasses two-factor authentication.
+- Telemetry:
+  - `message-ingest.*` events carry the JMAP email id (`id`), so a webhook consumer can fetch a new message with `Email/get` without an `Email/query`.
+  - Stored traces can be searched by account name, which is now indexed with the other trace keywords.
+  - The log viewer (`x:Log/query`) filters entries by level, by event (an exact event id such as `smtp.connection-start`, or a family such as `smtp`) and by time window, and a time window stops reading the log files once it reaches entries older than its start.
+- TLS:
+  - Listeners can require a client certificate issued by trusted certificate authorities, with optional revocation lists (`tlsClientAuth`, implicit TLS only) (#2331).
+  - SMTP relay routes, PostgreSQL, MySQL and LDAP accept custom TLS settings (`tlsSettings`): trusted certificate authorities, revocation lists, hostname verification and a client certificate (#277, #2331, #2380).
+- CalDAV:
+  - Apple's `calendar-color` and `calendar-order` properties are now the calendar's JMAP `color` and `sortOrder`.
+  - `{account}` in the `defaultDisplayName` of the Calendar and AddressBook settings is replaced with the account name when the default calendar and address book are created.
+- IMAP: `COMPRESS=DEFLATE` (RFC 4978) compresses commands and responses for clients that ask for it.
+- Exchange: group mailboxes are available over EWS and ActiveSync. Members see a Shared Folders folder with one folder per group, holding its mail, calendars and contacts, in Apple Mail, Calendar and Contacts and on ActiveSync devices.
+
+## Fixed
+- MTA:
+  - Delivery status notifications keep the `message/delivery-status` part 7-bit US-ASCII as RFC 3464 requires: non-ASCII diagnostic text, such as a Sieve `ereject` reason, is sent as an RFC 2047 encoded word
+  - Outbound OAUTHBEARER authentication sends the GS2 header and key/value framing required by RFC 7628 instead of the bare token.
+  - An authenticated submission session is closed with `421 4.7.0` at its next MAIL FROM, DATA or BDAT once the account loses access.
+  - Sub-addressing is applied wherever a local address is looked up, as delivery already did: `is_local_address` is true for `user+tag@` on a local domain.
+  - Delivery status notifications, the Sieve `reject` MDN and local delivery failures report the recipient address the sender used instead of the address it was rewritten to by an alias, masked address, sub-address, catch-all.
+  - Masked addresses are delivered only for the exact address that was handed out (or the same local part on an alias of its domain); the same identifier with another prefix or on another hosted domain is now refused as an unknown recipient.
+- Sieve:
+  - Vacation replies and `reject` MDNs for mail sent to an alias, sub-address, masked address or catch-all of the account now come from that address, without the account's display name and DKIM-signed for its domain.
+  - A `redirect` of an unauthenticated message (neither submitted nor passing DMARC) whose From address belongs to the account's own organizational domain is dropped and the message filed into the Inbox.
+  - Accounts without the `emailSend` permission no longer send mail through Sieve.
+- Calendar:
+  - An iMIP message queued for an account that was deleted before it was sent is now dropped as obsolete instead of being retried for three days.
+  - The display name in the `From` header of iMIP messages is the `CN` the organizer or replying attendee has in the iTIP message, so invitations sent from an alias or role address no longer show the account owner's personal name.
+- TLS:
+  - A TLS listener whose configuration fails to load at startup is no longer started without TLS, and no longer prevents the following listeners from getting theirs.
+  - A certificate loaded from a file is no longer deleted from the registry when the file holds an expired certificate.
+  - A certificate whose private key cannot be loaded no longer displaces a valid certificate for the same name, and no longer updates its stored expiry, issuer and names.
+- ACME: renewal scheduling and `reuseKey` ignore expired certificates loaded from files.
+- Autoconfig: the provider logo in the PACC document (`/.well-known/user-agent-configuration.json`) now has its `content-type`, derived from the file extension of the logo URL.
+- Spam filter:
+  - `SPOOF_DISPLAY_NAME` no longer compares the display-name address with the envelope sender when it matches a DMARC-authenticated From.
+  - The `SUSPICIOUS_RECIPS` similarity check compares at most the first 50 To and Cc addresses, and `RCPT_IN_SUBJECT` and `RCPT_LOCAL_IN_SUBJECT` search the first 1 KiB of the subject.
+  - Pyzor queries use a connected socket and a random thread id, and only accept the reply from the Pyzor server that carries the same thread id, so spoofed UDP datagrams can no longer change Pyzor results.
+- IMAP:
+  - STARTTLS is only advertised and accepted before authentication; after login it gets a tagged `BAD` (Reported by Hebin Lv (吕贺彬), Beijing University of Posts and Telecommunications).
+  - `RENAME INBOX` is refused with `NO [CANNOT]` instead of replying OK without moving anything (Reported by Hebin Lv (吕贺彬), Beijing University of Posts and Telecommunications).
+  - IDLE reports changes that arrived while the session was between commands as soon as it starts, and repeats once an `EXISTS` that was sent inside another command's response.
+  - `STORE` and `APPEND` reject the `\Recent` flag with a tagged `BAD` instead of storing it, as RFC 3501 requires (Reported by Hebin Lv (吕贺彬), Beijing University of Posts and Telecommunications).
+  - `SEARCH HEADER Message-ID` (and `In-Reply-To`, `References`, `Resent-Message-ID`) finds messages when the value includes the angle brackets, and so does the JMAP `header` filter (Reported by Hebin Lv (吕贺彬), Beijing University of Posts and Telecommunications).
+- IMAP, JMAP, Sieve, Exchange: mailbox names containing control characters, such as a line break, are refused when a mailbox is created or renamed over IMAP, JMAP, Sieve `fileinto :create`, EWS, ActiveSync or MAPI.
+- IMAP, POP3, ManageSieve, SMTP: after an account change that leaves its permissions unchanged, an open session renews its access token once and keeps it.
+- Registry:
+  - Inline secret keys containing a line break or other control character are rejected.
+  - Domains and addresses under the special-use TLDs `example`, `invalid` and `alt` and the DN42 overlay TLD `dn42` are accepted.
+  - Tenant names are unique, so two tenants can no longer share a name and show up as the same entry in tenant pickers.
+- JMAP:
+  - `EmailSubmission/set` refuses with `cannotUnsend` to cancel a submission already delivered to one of its recipients, and removes the queued message again when the submission record cannot be saved.
+  - Identities created automatically for an account without a description get an empty name instead of the account login.
+  - `Mailbox/get` returns `shareWith` when `properties` is null, `urn:ietf:params:jmap:mail:share` is listed in the session capabilities, and `shareWith` is `null` for a mailbox, calendar or address book that is not shared.
+  - Creating an `EmailSubmission` requires the `emailSend` permission (Reported by v380).
+  - A push subscription's `emailPush` requires `jmapEmailGet` and stops when the account loses it, and a member removed from a group stops receiving the group's pushes (Reported by v380).
+  - `Calendar/changes` and `AddressBook/changes` list both the old and the new default after `onSuccessSetIsDefault`, and `AddressBook/set` reports `isDefault` on both.
+  - `CalendarEventNotification/set`, `ShareNotification/set`, `VacationResponse/set`, `ShareNotification/get` and the `x:` registry methods report ids in a format the server does not use as `notFound` instead of leaving them out.
+  - The session state is the same on every cluster node and across restarts, so clients behind a load balancer no longer refetch the session on each node switch.
+  - `sentAt` and `header:Date:asDate` are `null` for a message whose `Date` header holds an out-of-range day, time or year (including a day past the end of the month).
+  - `x:Log/query` with `limit` 0 returns no ids without reading the log files, instead of scanning every log file and returning all ids.
+- Cluster: push subscriptions created or renewed at runtime are no longer registered and delivered by nodes without the `pushNotifications` task.
+- Exchange:
+  - MAPI: requests with `Content-Type: application/octet-stream` are accepted, so the Microsoft Remote Connectivity Analyzer address book test no longer fails with Invalid Header.
+  - EWS: `FindItem`, `GetItem`, `SyncFolderItems`, `ExecuteSearch`, `FindConversation` and `GetConversationItems` read message headers in batches instead of one store read per message, making listings with the Default shape several times faster.
+  - MAPI: Outlook in Cached Exchange Mode now removes calendar events and contacts deleted from another client without an Update Folder, and calendar and address book folders report their item count instead of 0.
+  - EWS, ActiveSync, MAPI, NSPI, OAB and Autodiscover hide the data types whose JMAP read permission the app password, API key or role lacks, as they already did for OAuth scopes (Reported by v380).
+  - A renamed default calendar or address book keeps its name in Outlook, Apple Calendar and on ActiveSync devices instead of showing as Calendar or Contacts; an untouched default keeps the standard name.
+  - EWS: an authenticated GET or HEAD on `/EWS/Exchange.asmx` now answers with a service page instead of 405, so Outlook for Mac can add the account.
+  - EWS: `FindItem` with a `QueryString` (AQS) now searches the folder's full-text index instead of returning every item, and `/EWS/Services.wsdl` with its schemas is served again as Exchange does, for DavMail setups that point at the WSDL.
+  - ActiveSync: a new Ping ends the same device's previous Ping, as Exchange does, so an iPhone no longer fills the account's concurrent request limit with its own Pings and blocks sending.
+  - MAPI: folders created or renamed from another client now reach Outlook in Cached Exchange Mode without a restart, through hierarchy row notifications carrying the parent folder's new hierarchy revision.
+  - MAPI: the NSPI `GetAddressBookUrl` request returns the address book URL with `?MailboxId=`, the same URL Autodiscover advertises, as Exchange does.
+  - MAPI: the NSPI `GetMailboxUrl` request returns the mailbox URL with `?MailboxId=`, taken from the server DN as Exchange does.
+  - MAPI: a message saved without a body reports `PidTagNativeBody` 0 (undefined) instead of plain text, recipients keep their order across a save when To, Cc and Bcc are interleaved, and `RopReadRecipients` on a handle opened before the message had recipients answers `ecNotFound` instead of rows without columns.
+  - MAPI: folders created at the top of the mailbox or deleted from another client now appear and disappear in Outlook in Cached Exchange Mode without a restart, through hierarchy row added and row deleted notifications.
+  - MAPI: a message saved with only a rich text (RTF) body reports `PidTagNativeBody` 2 (RTF) and `PidTagRtfInSync` true instead of plain text, and Outlook in Cached Exchange Mode receives its body as RTF; opaque S/MIME messages report `PidTagNativeBody` 0, as Exchange does.
+  - EWS, ActiveSync, MAPI: a task folder created under Tasks before the account has a task list is now placed under the new default task list instead of the top of the mailbox, so a hierarchy sync rooted at Tasks reports it.
+  - ActiveSync: a task recurrence whose `Start` is before 1601 (such as `0001-01-01`, an unset .NET date) is refused with Sync status 6 instead of being accepted.
+  - MAPI: a draft resaved with a new rich text (RTF) body no longer keeps its previous plain text or HTML body.
+  - MAPI: forward and delegate rule recipients read back with their reserved byte set to 0, as Exchange 2010 and later return them.
+  - MAPI: `PidTagBodyContentLocation` and `PidTagBodyContentId` are sent as the `Content-Location` and `Content-ID` of the message body part and read back from it, so they survive submission and delivery as on Exchange.
+- WebDAV: `sync-collection`, `expand-property` and `principal-match` reports require the same per-collection permission as `PROPFIND` (Reported by v380).
+- HTTP:
+  - The permissive CORS policy allows the `Cache-Control` request header, in OPTIONS preflights as well as in regular responses, so browser JMAP clients that send it pass the preflight.
+  - The management API reads a request body only for the login and calendar RSVP endpoints, limited to 64 KiB, instead of buffering up to 1 MiB for any POST under `/api` before authentication.
+- Listeners: a `[::]` listener also accepts IPv4 clients on FreeBSD, and on Linux hosts with `net.ipv6.bindv6only=1`.
+- Search:
+  - PostgreSQL and MySQL: negated searches (IMAP `SEARCH NOT`, JMAP `NOT` filters) now also match messages that lack the searched field, such as `NOT FROM x` on a message without a From header or `NOT HEADER X-Foo bar` on a message without that header.
+  - PostgreSQL: exact header searches, such as a lookup by `Message-ID`, use the header index instead of reading every message of the account.
+  - PostgreSQL: at startup, search table indexes are only created when missing.
+  - PostgreSQL and Elasticsearch: From, To, Cc and Bcc searches match part of an address.
+- Auth:
+  - Authentication errors no longer log the presented credential: an undecodable bearer token, an undecodable Basic value or the value sent with an unsupported mechanism is left out of the event.
+  - The OAuth token endpoint answers `invalid_grant` for an authorization or device code that does not have the format the server issues, without looking it up.
+  - A superseded OAuth refresh token is accepted as a retry of a lost refresh response only within 60 seconds of the rotation; presented later, it is treated as reuse and the grant is revoked.
+  - Removing a passkey revokes the account's OAuth grants, as a password change does.
+  - Plaintext (`{PLAIN}`, `{CLEAR}` or no scheme), salted SHA (`{SSHA}`, `{SSHA256}`, `{SSHA512}`) and unsalted digest (`{SHA*}`, `{MD5}`) passwords, and the OAuth PKCE challenge, are compared in constant time.
+  - Client secrets issued by OAuth dynamic client registration are hashed with the configured `passwordHashAlgorithm` instead of always Argon2id.
+  - When an OpenID Connect provider cannot be reached or answers with a server error or 429, logins fail as temporary instead of as invalid credentials.
+
+## [1.2.1] - 2026-11-25
+
+## Fixed
+- MTA: in a cluster, an in-memory store error while locking a queued message now retries within seconds instead of parking the message for ten minutes.
+- IMAP:
+  - IDLE no longer sends unsolicited `FETCH` responses for newly arrived messages, which made Thunderbird and Evolution skip messages announced by `EXISTS` while another command was running.
+  - Mailbox names and other strings containing CR or LF are sent as literals, so a shared mailbox name can no longer inject response lines into another user's session (Reported by v380).
+- JMAP:
+  - `/get` methods list an id requested more than once only once in `list` or `notFound`.
+  - `Mailbox/set` refuses two sibling mailboxes with the same name created or renamed in the same request.
+  - `Email/set` rejects with `invalidPatch` a keyword or mailbox pointer deeper than one level, and an update that both replaces and patches `keywords` or `mailboxIds`.
+- Sieve:
+  - JMAP reports invalid scripts as `invalidSieve`, a `require` of an unsupported extension is refused, invalid header names in tests no longer fail compilation, and imap4flags variable names require `variables`.
+  - `redirect` keeps an empty envelope sender (`MAIL FROM:<>`), and `reject` sends a failure MDN instead of a DSN; `ereject` still produces a DSN. Mail rules now reject with `ereject` (protocol-level refusal) instead of `reject`.
+- Calendar: iMIP invitation and update emails now label UTC and fixed-offset times that have no `TZID` with their time zone.
+- Exchange:
+  - MAPI: Outlook in cached mode no longer shows an empty body for messages whose HTML part is larger than 32 KiB; properties over 32 KiB are now included in cached-mode downloads and FastTransfer copies.
+  - EWS: folders now return the `PR_ENTRYID` and `PR_ATTR_HIDDEN` extended properties when requested, which Apple Mail needs to sync the folder list without crashing.
+  - ActiveSync: Find reads its search text as KQL, so iOS Mail server searches such as `from:"name" OR subject:"name"` find messages again.
+  - ActiveSync: SendMail, SmartReply and SmartForward accept a raw `message/rfc822` body at every protocol version, so Outlook for iOS and Android can send mail.
+  - ActiveSync: refused SendMail, SmartReply and SmartForward requests, and requests refused for their body type or invalid WBXML, are logged as `http.error` (debug) with the command, the ActiveSync status and the reason.
+  - ActiveSync: a calendar Add with an empty `Recurrence` element is stored as a single event instead of failing with status 6, so iOS Calendar can create events again.
+- Auth: password logins on a domain served by an OpenID Connect directory now fail as invalid credentials (`535 5.7.8` over SMTP) and count toward the authentication auto-ban.
+- Security:
+  - `x:AppPassword/set` and `x:ApiKey/set` only update or delete credentials of their own type, so an app password or API key can no longer change the account password or remove its TOTP (Reported by v380 and Justin Middler).
+  - S/MIME key harvesting limits the nesting of the signed content, so a crafted signed message can no longer crash the server with a stack overflow (Reported by Justin Middler).
+  - `Mailbox/set` requires the share right for pointer patches into `shareWith`, so a sharee without `mayShare` can no longer change a mailbox's permissions (Reported by Ajiz Ariyanto).
+- Store maintenance: a trace retention longer than the time since 2021-09-22 no longer fails the task with "Invalid id cutoff for global unindex".
+- In-memory store: when the configured store is not available (for example Stalwart Keep was unreachable at startup), operations now fail with "not configured" and point to the startup log instead of "Operation not supported by store".
+
+## [1.2.0] - 2026-11-23
+
+Upgrade instructions:
+
+- **Add the new permissions to the default roles.** Mail rules, junk e-mail lists, calendar settings and Exchange need new permissions, which default roles created by an earlier version do not include:
+  - User, group and administrator roles: `sysMailRule*`, `sysBlockedSender*`, `sysSafeSender*` and `sysCalendarSettings*`.
+  - Administrator role: `sysExchangeGet` and `sysExchangeUpdate`.
+
+  Add these permissions manually using the recovery administrator or restart the server once with the environment variable `STALWART_UPDATE_ROLE_PERMISSIONS=true` to add them, then remove the variable. See [Default roles on upgraded servers](https://stalw.art/docs/auth/authorization/permissions#default-roles-on-upgraded-servers) for details.
+- **Upgrade the WebUI to version 2.1.1.**
+
+## Added
+- **Microsoft Exchange** protocols for Outlook, Apple Mail, Calendar and Contacts, and ActiveSync devices (disabled by default):
+  - Exchange Web Services (EWS): mail, calendar, contacts, tasks, folders, sharing and delegates, free/busy, inbox rules, out of office, reminders, name resolution and distribution lists, streaming and pull notifications; schema versions Exchange 2010 SP2 to Exchange 2016 (`ewsVersion`).
+  - MAPI over HTTP (EMSMDB and NSPI) for Outlook for Windows in online and cached mode: incremental change synchronization, offline address book, delegate access, rules and junk e-mail settings, reminders, search folders and read receipts.
+  - Exchange ActiveSync 14.1 and 16.1: mail, calendar, contacts, tasks and notes, folder sync, Ping, SendMail, SmartReply, SmartForward, ItemOperations, MeetingResponse, ResolveRecipients, Search, Settings and out of office.
+  - Autodiscover (POX, SOAP and JSON v2) for EWS, MAPI over HTTP and ActiveSync.
+  - New `x:Exchange` object (`enable`, `ewsVersion`, `maxRequestSize`, `maxDevices`, `maxHeartbeat`, `maxObjectSize`; permissions `sysExchangeGet` and `sysExchangeUpdate`) and a new `exchange` cache size setting.
+  - Exchange clients share data with IMAP, JMAP, CalDAV and CardDAV: Exchange-only item properties are kept, categories are shared account-wide, and Outlook and EWS rules are stored as `x:MailRule` rules.
+  - Basic and OAuth authentication; NTLM and Kerberos are not supported.
+  - New `exchange` Cargo feature (enabled by default) to build without the Exchange protocols.
+- **Message Disposition Notifications**:
+  - [RFC 8098 - Message Disposition Notification](https://datatracker.ietf.org/doc/html/rfc8098)
+  - [RFC 9007 - Handling MDN with JMAP](https://datatracker.ietf.org/doc/html/rfc9007): `MDN/send` and `MDN/parse` methods, capability `urn:ietf:params:jmap:mdn`.
+- **Calendar Availability**:
+  - Per-account working hours in the new `x:CalendarSettings` object (permissions `sysCalendarSettings*`).
+  - Managed in the WebUI, over JMAP or through the CalDAV `calendar-availability` property (RFC 7953), which generates and accepts `VAVAILABILITY`. 
+  - Time outside working hours appears as `BUSY-UNAVAILABLE` in iTIP free/busy and as unavailable periods in JMAP `Principal/getAvailability`.
+  - New `shareFreeBusy` calendar setting that lets users see each other's free/busy time without an explicit share, within the same tenant or across the whole server when tenants are not used. Applies to CalDAV scheduling, JMAP availability and EWS.
+- **Resource accounts** for rooms and equipment:
+  - Capacity and location
+  - Delegates who manage the resource's calendar
+  - Automatic or manual booking of invitations
+- **Mail rules**:
+  - Server-side rules in the new `x:MailRule` object (permissions `sysMailRule*`), compiled together with the vacation response into one read-only Sieve script named `managed`.
+  - Conditions: sender and recipient addresses, addressed to me, subject, body, subject or body, any header, header exists, size, attachments and attachment name or type, importance, sensitivity, message type (meeting, delivery report, read receipt, automatic reply, signed, encrypted), mailing list, recipient address and plus-address, spam score, authenticated sender, received date range and a weekly schedule with an optional time zone.
+  - Actions: move, copy, Trash, Junk, not junk, mark as read, keywords, redirect or forward, set importance, reply with a template, reject (authenticated senders only) and discard.
+  - Junk e-mail lists: blocked senders, safe senders and safe recipients, plus delegation of meeting requests.
+- **FoundationDB** Rust native client: 
+  - Native asynchronous Rust client replaces `libfdb_c`. 
+  - Supports FoundationDB 7.1 to 8.0 and TLS, needs no client library installed on the host. Included in the standard build and Docker image. 
+  - Compared with the previous `libfdb_c` client: 4.5x to 6.9x the throughput on point reads at 256 concurrent clients and 2.1x on key scans, 5x to 7x lower median latency, about 3x lower p99 latency at equal load, and roughly half the client CPU and a quarter of the client memory per point read.
+  - The `libfdb_c` backend remains available with the `foundationdb-c` feature.
+
+## Changed
+- FoundationDB: the separate `stalwart-foundationdb` build, its Docker image and the `install.sh --fdb` option are removed; the standard `stalwart` binary connects to FoundationDB.
+- OAuth: dynamically registered clients may use the device authorization grant and request the full access scope; they remain unverified and always require the user's consent.
+- MTA: every message stored in a local mailbox gets a `Return-Path` header from the envelope sender, whatever port or protocol it was submitted on.
+- Sieve: 
+  - Vacation response is no longer replied to messages classified as spam, and the untrusted interpreter enforces `maxReceivedHeaders` itself.
+  - `:zone` also accepts IANA time zone names (non-standard extension), evaluated with daylight saving time at run time.
+- Spam filter: IMAP `APPEND` trains the classifier only on `$Junk`/`$NotJunk` or an upload to Junk, like JMAP `Email/import`, so migrations no longer flood it with ham.
+- DKIM2: updated to [draft-ietf-dkim-dkim2-spec-09](https://datatracker.ietf.org/doc/html/draft-ietf-dkim-dkim2-spec-09) and [draft-ietf-dkim-dkim2-dns-03](https://datatracker.ietf.org/doc/html/draft-ietf-dkim-dkim2-dns-03) (`mail-auth` 0.16).
+
+## Fixed
+- OAuth: successful bearer authentication now emits `auth.success`.
+- MySQL: a counter update whose result is exactly zero (such as a queue quota counter that had drifted to -1) no longer fails with "LAST_INSERT_ID() did not return a value", which blocked all incoming mail.
+- SPF: unknown modifiers containing `/` no longer cause a permerror.
+- DNS: cached TXT lookups used for one purpose no longer make a domain's DMARC policy, DKIM keys or DKIM2 Domain Policy Record look missing.
+- MTA:
+  - RCPT TO for an empty mailing list no longer fails at DATA with 503.
+  - Expanding large mailing lists no longer takes quadratic time.
+  - Stricter validation of ENVID, ORCPT, AUTH during a transaction and repeated EHLO.
+  - SMTP, IMAP, POP3 and ManageSieve writes time out when the client stops reading.
+  - The Delivery Test now handles TLS and DANE like real deliveries.
+  - `RCPT TO:<Postmaster>` without a domain is accepted (RFC 5321 4.5.1).
+- IMAP:
+  - Messages arriving during a command are announced before its tagged reply, so clients no longer skip them.
+  - `STATUS` notifications during `IDLE` include `HIGHESTMODSEQ`, so Apple Mail syncs changes right away.
+  - A failed `SELECT` or `EXAMINE` closes the previously selected mailbox, so a following `CLOSE` or `EXPUNGE` no longer affects it (Reported by Hebin Lv (吕贺彬), Beijing University of Posts and Telecommunications).
+  - Limits on FETCH items, SEARCH criteria, sequence sets, flags and header field names per command.
+  - Concurrent creates and renames of the same mailbox name no longer leave duplicates.
+- JMAP:
+  - Draft saves, copies and imports no longer trigger new-mail pushes.
+  - `EmailSubmission` no longer drops recipients on non-public TLDs such as `.internal`.
+  - `Email/query` text searches containing symbol-only words no longer return nothing.
+  - `ContactCard/parse` returns every vCard in a blob.
+  - `ContactCard/set` generates a `uid` when the client omits it.
+  - Unknown capabilities are answered with `unknownCapability`, and WebSocket `RequestError` frames carry the `requestId`.
+  - `SieveScript/set` activation reports state changes correctly and uses the `sieveIsActive` error.
+  - Oversized WebSocket messages are refused while reading.
+  - `Identity/set` and `EmailSubmission/set` return `oldState`/`newState` and honour `ifInState`.
+  - Invalid JSON bodies are answered with `notJSON`, and empty `createdIds` is echoed.
+  - Push subscriptions whose endpoint answers 404 or 410 are destroyed.
+- Sieve:
+  - `vacation`, `enclose` and `notify` strip CR/LF from header values taken from the message or script.
+  - `enclose` and redirect loops stop at the hop limit.
+  - `:addrbook:default` and named address books work in `:list` tests.
+  - `redirect` copies to local accounts keep the spam verdict computed at DATA, so spam is filed in the target's Junk.
+- Calendar:
+  - Meeting updates and acceptances refresh the Microsoft busy status.
+  - Truncating a recurring series to a past end date notifies attendees.
+  - Destroying an account removes its pending alarms.
+  - Limits on generated time zone definitions and iMIP parts per message.
+  - `CalendarEvent/set` rejects non-IANA time zone names instead of storing a floating event.
+  - Invitation and alarm e-mails keep the line breaks of the event description.
+  - CalDAV follows the default calendar set through JMAP.
+- Calendar scheduling:
+  - New exceptions to recurring events reach attendees who already replied.
+  - Attendees with `RSVP=FALSE` receive invitations, updates and cancellations.
+- Contacts: online services with a user name and no URI are no longer lost.
+- DKIM: automatic key rotation keeps the settings of the replaced key.
+- ACME: editing the contacts of an existing provider no longer fails with "Invalid email address".
+- OAuth:
+  - The device authorization verification page is reachable in bootstrap and recovery mode.
+  - In a cluster, access tokens are accepted immediately on all nodes.
+- Directories:
+  - An unavailable directory no longer blocks settings reloads.
+  - Accounts and groups created from external directories respect tenant quotas.
+- Security:
+  - Auto-ban and rate limits apply per IPv6 /64, and blocked networks added at runtime are enforced without a reload.
+  - Failed logins tripping only the per-login counter ban just the source address.
+  - Role managers can no longer grant themselves permissions through parent roles.
+  - Open IMAP, POP3, ManageSieve, WebSocket and EventSource sessions end when the account's permissions or password change.
+  - Push delivery reads at most 1 KiB of an endpoint's error response.
+- Spam filter: cluster nodes load the updated classifier model after training on another node.
+- Cluster: nodes that miss coordinator events reload their state instead of keeping stale settings until a restart.
+- HTTP: stalled connections are closed after 60 seconds, POST /jmap buffering is limited, cross-site requests no longer trigger scan bans, and EventSource streams end on token revocation.
+- Search index:
+  - Destroying an account during indexing no longer leaves index entries behind.
+  - Busy accounts no longer hold an indexing slot indefinitely.
+  - `x:IndexQueueStatus/query` accepts a numeric `partition`.
+- Storage:
+  - PostgreSQL: requests on idle pooled connections and pool waits are bounded by `responseTimeout`.
+  - Elasticsearch: searches return more than 10,000 matches and rejected bulk documents are reported.
+- Archiving: restoring items of a deleted account is refused.
+- Log viewer: only files written by the log tracer are read.
+- Recovery and bootstrap mode: new `STALWART_RECOVERY_MODE_BIND` environment variable sets the setup listener address, and an invalid bind address stops startup.
+
+## [1.1.1] - 2026-11-16
+
+## Added
+
+## Changed
+- Masked email addresses are now part of the open source edition and no longer require an Enterprise license.
+- DNS: the Netcup provider now uses netcup's key-only REST API, which manages CloudDNS domains only; existing Netcup entries need the CloudDNS API key in the new `apiKey` field after upgrading.
+
+## Fixed
+- MTA:
+  - A queued message is now visible to and managed by only the sender's tenant (or, for mail from outside, the recipients' tenant when all of them belong to one tenant), instead of by every tenant with a recipient of the message.
+  - Masked addresses are now accepted on domains with a custom sub-addressing rule; they were refused with "Mailbox does not exist".
+  - Milter: a milter that accepts a message before end-of-body no longer gets the rest of it, which libmilter ignores, so the session no longer waits for `milter.timeout`; a milter that sets `SMFIP_NOBODY` now receives end-of-body.
+- JMAP:
+  - On a new account, `Mailbox/changes` from the state of the first `Mailbox/get` no longer lists the system mailboxes as created.
+  - `Principal/query` `text` and `name` filters now match a full address and whole words of the name and description; `name` was an exact address match and `text` never matched an address.
+  - The `ClassifySpam` and `TroubleshootDmarc` actions accept `mailFrom: null` for the null reverse-path (`MAIL FROM:<>`), and the `ClassifySpam` `mailFromParameters` value `bit8Mime` is spelled correctly and no longer swapped with `binaryMime`.
+- IMAP:
+  - Every token of a request, including empty quoted strings, now counts toward the request size limit at its in-memory size; floods of `""` before login or of `(` after it could exhaust server memory (Reported by Jan Kahmen (turingpoint)).
+  - FETCH, SEARCH, STORE, THREAD, UIDBATCHES, COPY and MOVE now send `EXISTS` for messages delivered since the last update before their responses refer to them (RFC 9051 §5.2); clients could record the new UID without the message and skip it for good.
+- Email:
+  - An incoming or appended message is no longer dropped as a duplicate when the only stored message with the same `Message-ID` in the target mailbox is a draft.
+- Sieve:
+  - `envelope "to"` now holds the address from `RCPT TO`, including its `+detail`, when sub-addressing rewrote the recipient, so `envelope :detail "to"` matches (RFC 5228 §5.4, RFC 5233). This also applies to messages a script redirects to a sub-address, which previously could loop.
+  - A redirect, vacation reply or notification that cannot be queued is now logged as `sieve.unexpected-error` with its recipients; it was dropped without a trace.
+- Storage:
+  - S3: requests that fail with a transport error, such as a timeout, are now retried up to `maxRetries`; writes were never retried and reads only once.
+- Encryption at rest:
+  - S/MIME-encrypted messages now use `Content-Disposition: inline` for the `smime.p7m` part, so iOS Mail shows the decrypted text as the message preview.
+- Calendar:
+  - An iTIP REPLY no longer overwrites the organizer's RSVP request for the replying attendee, and a reply carrying `RSVP=FALSE` no longer stops later updates such as a cancellation from reaching that attendee.
+  - A meeting invitation forwarded by a local attendee from an authenticated session is now added to the recipient's calendar as an uninvited copy (recipient added as `NEEDS-ACTION`, organizer unchanged, no reply sent) instead of being rejected; forwards from outside or unauthenticated senders are still rejected.
+  - A recurring event whose `DTSTART` does not match its `RRULE` now has `DTSTART` as its first instance, counted toward `COUNT`, instead of starting at the first date the rule generates.
+  - An event with more than one `RRULE` now uses the first one everywhere (expansion, JMAP `recurrenceRule` and invitations) and keeps the others unchanged; previously expansion used the last one and JMAP dropped the first.
+  - A JMAP event location whose `description`, `locationTypes` or `links` are `null` is now exported as a plain `LOCATION` instead of a `VLOCATION` without one, so invitations show the location again.
+  - JMAP-written events no longer get a `TZID` on a `DATE` value or a `VALUE=DATE` on a timed start: all-day events with a stray `TZID` stay all-day without it, and a date start with a timed duration is written as a date-time.
+- WebDAV:
+  - Files downloaded from `/dav/file/` are served with `X-Content-Type-Options: nosniff` and a sandboxing `Content-Security-Policy`, so an uploaded HTML file can no longer run scripts on the server's origin when another user opens it.
+  - Concurrent `PUT` requests that create the same new file, contact or event no longer all succeed: one creates it and the others get `412 Precondition Failed` with `If-None-Match: *`, or overwrite it without that header.
+- Authorization:
+  - Changing a tenant's permissions or roles now applies at once to the tenant's accounts, including logins with a cached session on every cluster node; previously it took effect only after `InvalidateCaches` or a change to the account itself.
+- Telemetry:
+  - The log viewer shows the details of entries written by a log tracer with `multiline` enabled and searches them, instead of showing an empty details column.
+  - Metrics history now starts within 5 minutes when an Enterprise license is activated or restored without a restart; previously the dashboard history stayed empty until the server restarted.
+
+## [1.1.0] - 2026-11-09
+
+**Add the passkey permissions to the default roles.** Passkey management needs the new `sysPasskey*` permissions, which default roles created by an earlier version do not include. Add these permissions manually using the recovery administrator or restart the server once with the environment variable `STALWART_UPDATE_ROLE_PERMISSIONS=true` to add them, then remove the variable. See [Default roles on upgraded servers](https://stalw.art/docs/auth/authorization/permissions#default-roles-on-upgraded-servers) for details.
+
+## Added
+- **Passkeys** (WebAuthn) for accounts in the internal directory:
+  - Passwordless sign-in on the built-in login page, for the authorization code and device flows, with a "Sign in with a passkey" button and browser autofill. Passkeys are not a second factor: signing in with a passkey does not ask for the TOTP code.
+  - `Passkey` objects (`x:Passkey`) to register, list, rename and delete passkeys, with the new `x:Passkey/registrationOptions` method. Registering a passkey requires the current password, and the TOTP code when one is set. Passkeys are listed in the WebUI under Account > Credentials.
+  - ES256, Ed25519 and RS256 keys, with attestation `none` or self-attested `packed`.
+  - `maxPasskeys` limit per account (default 10) in the `Authentication` settings, and as a per-account quota.
+  - The relying party ID is the host of the public URL, so the WebUI must run on that host or one of its subdomains.
+- [Stalwart Keep](https://github.com/stalwartlabs/keep) as an in-memory store, lookup store, cluster coordinator and cache swap store (`keep` feature).
+
+## Fixed
+- MTA:
+  - The reply after the message data is now read with `dataTimeout` instead of `rcptToTimeout`.
+  - Shutdown now drains outbound deliveries in progress (up to 8 seconds) and releases their queue locks, so a restart no longer causes duplicate deliveries or a 10 minute delay in clusters.
+  - A queue update that fails after a successful delivery (for example during a database failover) is now retried while the queue lock is held, instead of the message being delivered again.
+  - In clusters, a node that takes over a queued message now reads it at the latest committed version (FoundationDB) or from the primary (SQL read replicas), so a message another node has just delivered is not delivered again and its queue quota is not released twice.
+  - Milter header edits follow libmilter: `SMFIR_ADDHEADER` appends, `SMFIR_INSHEADER` inserts at its position in the whole header list, folded values are written with CRLF, and values that are not UTF-8 are accepted (also MTA hook header edits).
+- JMAP:
+  - `PushSubscription/get` now returns the `verificationCode` of verified subscriptions instead of always returning `null`.
+  - `FileNode/set` rejects a Directory `role` that another Directory in the account already has (draft-ietf-jmap-filenode-20), and `FileNode/copy` no longer copies `role`.
+  - `Email/set` body parts with a raw `header:Content-Type` (or `Content-Disposition`) no longer get a second, generated header field; giving the same header field both raw and through a body part property (`type`, `disposition`, `cid`, ...) is rejected with `invalidProperties`.
+- Calendar: an RSVP (JMAP or CalDAV) on an invitation that was stored without scheduling now sends the iTIP REPLY to the organizer.
+- DKIM: a signature whose DNS record cannot be built (such as a DKIM2 ML-DSA-44 key created before v1.0.2) no longer stops publishing, rotation and deletion of the domain's other DKIM signatures.
+- ACME: Domain `subjectAlternativeNames` are validated on save; a name containing a dot that is outside the domain and its aliases and has no public suffix (such as `webmail.test`) is rejected instead of failing every renewal.
+- Storage:
+  - MySQL/MariaDB: connections no longer switch to the local Unix socket reported by the server (`@@socket`), which could reach a different local server than the configured host.
+  - SQLite: a `path` that is a directory now stores the database there as `stalwart.db` (the setup wizard carried the RocksDB directory over), and the field is described as a database file.
+  - PostgreSQL: the wait for server replies is bounded by the new `responseTimeout` setting (default 2m) and the login handshake by `connectTimeout`; `/healthz/ready` returns 503 while the data store is not answering.
+- Bootstrap: New installations set up with an external directory (LDAP, SQL, OIDC) now get the default roles, so directory users can log in.
+- Cluster: Notifications over Redis/Valkey: subscribing is bounded by `connectTimeout` and idle subscriptions are pinged every 15 seconds, so a dead or unresponsive server is detected and the subscription is re-established.
+- Network: Listeners on a wildcard address (`0.0.0.0` or `::`) now start when the kernel binds them to a specific address, such as in FreeBSD jails without VNET.
+- Enterprise: 
+  - After a lapsed license is renewed, the metrics and tracing stores and the data store read replicas are restored without a restart.
+  - Queued messages and their contents are now scoped to the tenant that owns them.
+  - ACME renewal rejects certificates naming identifiers that were not ordered, and tenant domains can only request certificate names within the domain or its aliases (an existing tenant domain with other names stops renewing until they are removed).
+  - Successful Enterprise license renewals are now logged, with the new key's account limit and validity period.
+
 ## [1.0.3] - 2026-11-04
 
 **Third-party apps (not the WebUI) need the new Stalwart OAuth scopes.** Apps signing in through Stalwart or an external OpenID Connect provider could not manage app passwords, API keys or account settings. This access is now granted by the scopes `urn:stalwart:oauth:scope:security`, `urn:stalwart:oauth:scope:settings` and `urn:stalwart:oauth:scope:full`:

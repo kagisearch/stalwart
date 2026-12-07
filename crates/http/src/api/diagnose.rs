@@ -353,6 +353,11 @@ async fn delivery_diagnose(
         }
     };
 
+    let allow_invalid_certs = server.get_tls_or_default("default", 0).allow_invalid_certs
+        && !mta_sts_policy
+            .as_ref()
+            .is_some_and(|policy| policy.enforce());
+
     // Fetch TLS-RPT settings
     let now = Instant::now();
     tx.send(DeliveryStage::TlsRptLookupStart).await?;
@@ -432,7 +437,7 @@ async fn delivery_diagnose(
         let now = Instant::now();
         let validate_addresses = server.core.smtp.resolvers.dnssec_available
             && host.dnssec_status() == DnssecStatus::Secure;
-        let (remote_ips, addresses_dnssec_status) = match host.fqdn_hostname() {
+        let (mut remote_ips, addresses_dnssec_status) = match host.fqdn_hostname() {
             HostOrIp::Host(hostname) => {
                 match server
                     .ip_lookup(
@@ -466,6 +471,16 @@ async fn delivery_diagnose(
             }
             HostOrIp::Ip(ip) => (vec![ip], DnssecStatus::Indeterminate),
         };
+
+        remote_ips.retain(|ip| host.allows_ip(ip));
+        if remote_ips.is_empty() {
+            tx.send(DeliveryStage::IpLookupError {
+                reason: "Host resolves loopback address".to_string(),
+                elapsed: now.elapsed_ms(),
+            })
+            .await?;
+            continue;
+        }
 
         tx.send(DeliveryStage::IpLookupSuccess {
             remote_ips: remote_ips.clone(),
@@ -647,7 +662,11 @@ async fn delivery_diagnose(
                     let now = Instant::now();
                     let mut client = match client
                         .try_start_tls(
-                            &server.inner.data.smtp_connectors.pki_verify,
+                            if dane_policy.is_some() || allow_invalid_certs {
+                                &server.inner.data.smtp_connectors.dummy_verify
+                            } else {
+                                &server.inner.data.smtp_connectors.pki_verify
+                            },
                             hostname,
                             &capabilities,
                         )

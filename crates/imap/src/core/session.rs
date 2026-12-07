@@ -4,11 +4,16 @@
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
 
-use super::{ImapSessionManager, MAX_CONCURRENT_OPS, Session, State};
+use super::{
+    ImapSessionManager, MAX_CONCURRENT_OPS, Session, State,
+    compress::{DeflateWriter, InflateReader},
+};
 use crate::{auth_capability, greeting};
 use common::{
     BuildServer,
-    network::{SessionData, SessionManager, SessionResult, SessionStream, stream::NullIo},
+    network::{
+        SessionData, SessionManager, SessionResult, SessionStream, ready_or_timeout, stream::NullIo,
+    },
 };
 use compact_str::ToCompactString;
 use imap_proto::{
@@ -16,9 +21,9 @@ use imap_proto::{
     protocol::{ProtocolVersion, SerializeResponse, id::ClientId},
     receiver::{MAX_UNAUTHENTICATED_REQUEST_SIZE, Receiver},
 };
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 use store::write::is_commit_contention;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncReadExt, AsyncWriteExt, WriteHalf};
 use tokio::sync::Semaphore;
 use tokio_rustls::server::TlsStream;
 
@@ -53,11 +58,7 @@ impl<T: SessionStream> Session<T> {
         loop {
             tokio::select! {
                 result = tokio::time::timeout(
-                    if !matches!(self.state, State::NotAuthenticated {..}) {
-                        self.server.core.imap.timeout_auth
-                    } else {
-                        self.server.core.imap.timeout_unauth
-                    },
+                    self.timeout(),
                     self.stream_rx.read(&mut buf)) => {
                     match result {
                         Ok(Ok(bytes_read)) => {
@@ -161,8 +162,8 @@ impl<T: SessionStream> Session<T> {
             in_flight: session.in_flight,
             remote_addr: session.remote_ip,
             scan_strike: false,
-            stream_rx,
-            stream_tx: Arc::new(tokio::sync::Mutex::new(stream_tx)),
+            stream_rx: InflateReader::new(stream_rx),
+            stream_tx: Arc::new(tokio::sync::Mutex::new(DeflateWriter::new(stream_tx))),
         })
     }
 
@@ -170,9 +171,9 @@ impl<T: SessionStream> Session<T> {
         // Drop references to write half from state
         let state = if let Some(state) =
             self.state
-                .try_replace_stream_tx(Arc::new(tokio::sync::Mutex::new(
+                .try_replace_stream_tx(Arc::new(tokio::sync::Mutex::new(DeflateWriter::new(
                     tokio::io::split(NullIo::default()).1,
-                ))) {
+                )))) {
             state
         } else {
             trc::event!(
@@ -187,7 +188,7 @@ impl<T: SessionStream> Session<T> {
         let stream = if let Ok(stream_tx) =
             Arc::try_unwrap(self.stream_tx).map(|mutex| mutex.into_inner())
         {
-            self.stream_rx.unsplit(stream_tx)
+            self.stream_rx.into_inner().unsplit(stream_tx.into_inner())
         } else {
             trc::event!(
                 Network(trc::NetworkEvent::SplitError),
@@ -201,7 +202,8 @@ impl<T: SessionStream> Session<T> {
         // Upgrade to TLS
         let (stream_rx, stream_tx) =
             tokio::io::split(self.instance.tls_accept(stream, self.session_id).await?);
-        let stream_tx = Arc::new(tokio::sync::Mutex::new(stream_tx));
+        let stream_rx = InflateReader::new(stream_rx);
+        let stream_tx = Arc::new(tokio::sync::Mutex::new(DeflateWriter::new(stream_tx)));
         let receiver = Receiver::with_max_request_size(self.receiver.max_request_size);
 
         Ok(Session {
@@ -239,8 +241,15 @@ impl<T: SessionStream> Session<T> {
     }
 
     pub async fn write_bytes(&self, bytes: impl AsRef<[u8]>) -> trc::Result<()> {
-        let bytes = bytes.as_ref();
+        self.write_bytes_to(&mut *self.stream_tx.lock().await, bytes.as_ref())
+            .await
+    }
 
+    pub async fn write_bytes_to(
+        &self,
+        stream_tx: &mut DeflateWriter<WriteHalf<T>>,
+        bytes: &[u8],
+    ) -> trc::Result<()> {
         trc::event!(
             Imap(trc::ImapEvent::RawOutput),
             SpanId = self.session_id,
@@ -248,15 +257,14 @@ impl<T: SessionStream> Session<T> {
             Contents = trc::Value::from_maybe_string(bytes),
         );
 
-        let mut stream = self.stream_tx.lock().await;
-        if let Err(err) = stream.write_all(bytes).await {
-            Err(trc::NetworkEvent::WriteError
-                .into_err()
-                .reason(err)
-                .details("Failed to write to stream"))
+        write_stream(stream_tx, bytes, self.timeout()).await
+    }
+
+    fn timeout(&self) -> Duration {
+        if !matches!(self.state, State::NotAuthenticated { .. }) {
+            self.server.core.imap.timeout_auth
         } else {
-            let _ = stream.flush().await;
-            Ok(())
+            self.server.core.imap.timeout_unauth
         }
     }
 
@@ -278,6 +286,33 @@ impl<T: SessionStream> Session<T> {
             false
         }
     }
+}
+
+async fn write_stream<T: SessionStream>(
+    stream: &mut DeflateWriter<WriteHalf<T>>,
+    bytes: &[u8],
+    timeout: Duration,
+) -> trc::Result<()> {
+    ready_or_timeout(timeout, async {
+        stream.write_all(bytes).await.map_err(|err| {
+            trc::NetworkEvent::WriteError
+                .into_err()
+                .reason(err)
+                .details("Failed to write to stream")
+        })?;
+        stream.flush().await.map_err(|err| {
+            trc::NetworkEvent::WriteError
+                .into_err()
+                .reason(err)
+                .details("Failed to flush stream")
+        })
+    })
+    .await
+    .unwrap_or_else(|| {
+        Err(trc::NetworkEvent::Timeout
+            .into_err()
+            .details("Write timed out"))
+    })
 }
 
 fn error_response(err: &trc::Error) -> Vec<u8> {
@@ -303,21 +338,44 @@ fn error_response(err: &trc::Error) -> Vec<u8> {
 pub const OUTPUT_FLUSH_THRESHOLD: usize = 64 * 1024;
 const OUTPUT_RETAIN_CAPACITY: usize = 4 * OUTPUT_FLUSH_THRESHOLD;
 
+fn reset_output(output: &mut Vec<u8>) {
+    output.clear();
+    if output.capacity() > OUTPUT_RETAIN_CAPACITY {
+        output.shrink_to(OUTPUT_FLUSH_THRESHOLD);
+    }
+}
+
 impl<T: SessionStream> super::SessionData<T> {
     pub async fn flush_output(&self, output: &mut Vec<u8>, force: bool) -> trc::Result<()> {
         if !output.is_empty() && (force || output.len() >= OUTPUT_FLUSH_THRESHOLD) {
             self.write_bytes(&output).await?;
-            output.clear();
-            if output.capacity() > OUTPUT_RETAIN_CAPACITY {
-                output.shrink_to(OUTPUT_FLUSH_THRESHOLD);
-            }
+            reset_output(output);
+        }
+        Ok(())
+    }
+
+    pub async fn flush_output_to(
+        &self,
+        stream_tx: &mut DeflateWriter<WriteHalf<T>>,
+        output: &mut Vec<u8>,
+    ) -> trc::Result<()> {
+        if !output.is_empty() {
+            self.write_bytes_to(stream_tx, output).await?;
+            reset_output(output);
         }
         Ok(())
     }
 
     pub async fn write_bytes(&self, bytes: impl AsRef<[u8]>) -> trc::Result<()> {
-        let bytes = bytes.as_ref();
+        self.write_bytes_to(&mut *self.stream_tx.lock().await, bytes.as_ref())
+            .await
+    }
 
+    pub async fn write_bytes_to(
+        &self,
+        stream_tx: &mut DeflateWriter<WriteHalf<T>>,
+        bytes: &[u8],
+    ) -> trc::Result<()> {
         trc::event!(
             Imap(trc::ImapEvent::RawOutput),
             SpanId = self.session_id,
@@ -325,16 +383,7 @@ impl<T: SessionStream> super::SessionData<T> {
             Contents = trc::Value::from_maybe_string(bytes),
         );
 
-        let mut stream = self.stream_tx.lock().await;
-        if let Err(err) = stream.write_all(bytes.as_ref()).await {
-            Err(trc::NetworkEvent::WriteError
-                .into_err()
-                .reason(err)
-                .details("Failed to write to stream"))
-        } else {
-            let _ = stream.flush().await;
-            Ok(())
-        }
+        write_stream(stream_tx, bytes, self.server.core.imap.timeout_auth).await
     }
 
     pub async fn write_error(&self, err: trc::Error) -> trc::Result<()> {

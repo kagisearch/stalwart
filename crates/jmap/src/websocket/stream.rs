@@ -29,9 +29,9 @@ use jmap_proto::{
 use std::future::Future;
 use std::time::Instant;
 use tokio_tungstenite::WebSocketStream;
-use trc::JmapEvent;
+use trc::{JmapEvent, LimitEvent};
 use tungstenite::{
-    Message,
+    Error as WsError, Message,
     protocol::{CloseFrame, frame::coding::CloseCode},
 };
 use types::type_state::{DataType, StateChange};
@@ -144,7 +144,8 @@ impl WebSocketHandler for Server {
                                                                 &mut reservation,
                                                             )
                                                             .await;
-                                                        match WebSocketResponse::from_response(response, request.id).to_json() {
+                                                        let response = WebSocketResponse::from_response(response, request.id);
+                                                        match response.to_json() {
                                                             Ok(response) => response,
                                                             Err(err) => {
                                                                 trc::event!(
@@ -153,7 +154,7 @@ impl WebSocketHandler for Server {
                                                                     SpanId = session.session_id,
                                                                     Reason = err.to_compact_string()
                                                                 );
-                                                                WebSocketRequestError::from(RequestError::internal_server_error()).to_json()
+                                                                WebSocketRequestError::from_error(RequestError::internal_server_error(), response.request_id).to_json()
                                                             }
                                                         }
                                                     }
@@ -183,8 +184,8 @@ impl WebSocketHandler for Server {
                                             continue;
                                         }
                                         Err(err) => {
-                                            let response = WebSocketRequestError::from(err.to_request_error()).to_json();
-                                            trc::error!(err.details("Failed to parse WebSocket message").span_id(session.session_id));
+                                            let response = WebSocketRequestError::from_error(err.error.to_request_error(), err.request_id).to_json();
+                                            trc::error!(err.error.details("Rejected WebSocket message").span_id(session.session_id));
                                             response
                                         },
                                     };
@@ -205,8 +206,8 @@ impl WebSocketHandler for Server {
                                         );
                                     }
                                 }
-                                Message::Close(frame) => {
-                                    let _ = stream.close(frame).await;
+                                Message::Close(_) => {
+                                    let _ = stream.flush().await;
                                     break;
                                 }
                                 _ => (),
@@ -214,6 +215,18 @@ impl WebSocketHandler for Server {
 
                             last_request = Instant::now();
                             last_heartbeat = Instant::now();
+                        }
+                        Ok(Some(Err(WsError::Capacity(err)))) => {
+                            trc::event!(
+                                Limit(LimitEvent::SizeRequest),
+                                SpanId = session.session_id,
+                                Reason = err.to_compact_string()
+                            );
+                            let _ = stream.close(Some(CloseFrame {
+                                code: CloseCode::Size,
+                                reason: "Message too big".into(),
+                            })).await;
+                            break;
                         }
                         Ok(Some(Err(err))) => {
                             trc::event!(Jmap(JmapEvent::WebsocketError),
@@ -298,6 +311,37 @@ impl WebSocketHandler for Server {
                 // Send any queued changes
                 let elapsed = last_changes_sent.elapsed();
                 if elapsed >= throttle {
+                    if !self.is_access_token_current(&access_token) {
+                        match self
+                            .refresh_access_token(&access_token, session.remote_ip)
+                            .await
+                        {
+                            Ok(Some(renewed)) => access_token = renewed,
+                            Ok(None) => {}
+                            Err(err)
+                                if matches!(
+                                    err.as_ref(),
+                                    trc::EventType::Auth(_) | trc::EventType::Security(_)
+                                ) =>
+                            {
+                                trc::event!(
+                                    Jmap(JmapEvent::WebsocketStop),
+                                    SpanId = session.session_id,
+                                    Reason = "Authorization revoked"
+                                );
+                                let _ = stream
+                                    .close(Some(CloseFrame {
+                                        code: CloseCode::Policy,
+                                        reason: "Authorization revoked".into(),
+                                    }))
+                                    .await;
+                                break;
+                            }
+                            Err(err) => {
+                                trc::error!(err.span_id(session.session_id));
+                            }
+                        }
+                    }
                     for push in notifications_into_push_objects(std::mem::take(&mut notifications))
                     {
                         let payload = WebSocketPushObject {

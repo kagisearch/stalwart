@@ -1,19 +1,19 @@
 [package]
 name = "calcard"
 description = "iCalendar/JSCalendar and vCard/JSContact parsing, building and conversion library"
-version = "1.0.3"
+version = "1.2.4"
 edition = "2024"
 license = "AGPL-3.0-only OR LicenseRef-SEL"
 publish = false
 
 [dependencies]
 jmap-tools = { path = "../jmap-tools", optional = true }
-ahash = "0.8.12"
-jiff = "0.2.38"
+ahash = "0.8.14"
+jiff = "1.0.3"
 hashify = "0.3"
 memchr = "2.8"
 encodify = "1.0"
-mail-parser = "1.0"
+mail-parser = "1.0.4"
 simdutf8 = "0.1.5"
 smallvec = { version = "1.16", features = ["union"] }
 uuid = { version = "1.29", default-features = false, optional = true }
@@ -23,13 +23,13 @@ serde = { version = "1.0", features = ["derive"], optional = true }
 serde_json = { version = "1.0", optional = true }
 
 [target.'cfg(all(target_family = "wasm", target_os = "unknown"))'.dependencies]
-jiff = { version = "0.2.38", features = ["js"] }
+jiff = { version = "1.0.3", features = ["js"] }
 
 [features]
 default = ["jmap", "tzdb-bundle"]
 rkyv = ["dep:rkyv"]
 serde = ["dep:serde", "smallvec/serde"]
-jmap = ["jmap-tools", "uuid", "sha1", "serde", "serde_json"]
+jmap = ["dep:jmap-tools", "dep:uuid", "dep:sha1", "serde", "dep:serde_json"]
 tzdb-bundle = ["jiff/tzdb-bundle-always"]
 
 [dev-dependencies]

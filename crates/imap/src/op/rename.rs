@@ -4,10 +4,13 @@
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
 
-use crate::core::{MailboxId, Session, SessionData};
+use crate::core::{AccountCaches, MailboxId, Session, SessionData};
 use common::{network::SessionStream, sharing::EffectiveAcl, storage::index::ObjectIndexBuilder};
 use compact_str::format_compact;
-use email::cache::mailbox::MailboxCacheAccess;
+use email::{
+    cache::{MessageCacheFetch, mailbox::MailboxCacheAccess},
+    mailbox::INBOX_ID,
+};
 use imap_proto::{
     Command, ResponseCode, StatusResponse, protocol::rename::Arguments, receiver::Request,
 };
@@ -52,13 +55,46 @@ impl<T: SessionStream> SessionData<T> {
         // Refresh mailboxes
         self.expire_folders_of(&arguments.mailbox_name);
         self.expire_folders_of(&arguments.new_mailbox_name);
+        match self
+            .commit_rename(&arguments, is_objectid, op_start, AccountCaches::default())
+            .await
+        {
+            Err(err) if err.is_assertion_failure() => {
+                let account_id = self
+                    .validate_mailbox_create(&arguments.new_mailbox_name, None)
+                    .await
+                    .add_context(|err| err.id(arguments.tag.clone()))?
+                    .account_id;
+                let cache = self
+                    .server
+                    .get_current_messages(account_id)
+                    .await
+                    .imap_ctx(&arguments.tag, trc::location!())?;
+                self.expire_folders(account_id);
+                self.commit_rename(
+                    &arguments,
+                    is_objectid,
+                    op_start,
+                    AccountCaches::with(account_id, cache),
+                )
+                .await
+            }
+            result => result,
+        }
+    }
+
+    async fn commit_rename(
+        &self,
+        arguments: &Arguments,
+        is_objectid: bool,
+        op_start: Instant,
+        caches: AccountCaches,
+    ) -> trc::Result<StatusResponse> {
         let mut caches = self
-            .synchronize_mailboxes(false)
+            .synchronize_mailboxes_using(false, caches)
             .await
             .imap_ctx(&arguments.tag, trc::location!())?
             .caches;
-
-        // Validate mailbox name
         let mut params = self
             .validate_mailbox_create(&arguments.new_mailbox_name, None)
             .await
@@ -78,7 +114,7 @@ impl<T: SessionStream> SessionData<T> {
                             .into_err()
                             .details("Cannot move mailboxes between accounts.")
                             .code(ResponseCode::Cannot)
-                            .id(arguments.tag));
+                            .id(arguments.tag.clone()));
                     }
                 }
             }
@@ -92,9 +128,17 @@ impl<T: SessionStream> SessionData<T> {
                         arguments.mailbox_name
                     ))
                     .code(ResponseCode::NonExistent)
-                    .id(arguments.tag));
+                    .id(arguments.tag.clone()));
             }
         };
+
+        if mailbox_id == INBOX_ID {
+            return Err(trc::ImapEvent::Error
+                .into_err()
+                .details("INBOX cannot be renamed.")
+                .code(ResponseCode::Cannot)
+                .id(arguments.tag.clone()));
+        }
 
         // Obtain mailbox
         let mailbox_ = self
@@ -138,7 +182,7 @@ impl<T: SessionStream> SessionData<T> {
                 .into_err()
                 .details("You are not allowed to rename this mailbox.")
                 .code(ResponseCode::NoPerm)
-                .id(arguments.tag));
+                .id(arguments.tag.clone()));
         }
 
         if let Some(parent_mailbox_id) = params.parent_mailbox_id {
@@ -158,12 +202,18 @@ impl<T: SessionStream> SessionData<T> {
                     .into_err()
                     .details("Mailbox cannot be moved under itself.")
                     .code(ResponseCode::Cannot)
-                    .id(arguments.tag));
+                    .id(arguments.tag.clone()));
             }
         }
 
         // Get new mailbox name from path
-        let new_mailbox_name = params.path.pop().unwrap();
+        let Some(new_mailbox_name) = params.path.pop() else {
+            return Err(trc::ImapEvent::Error
+                .into_err()
+                .details("Invalid mailbox name.")
+                .code(ResponseCode::Cannot)
+                .id(arguments.tag.clone()));
+        };
 
         // Validate quota
         if !params.path.is_empty() {
@@ -260,12 +310,12 @@ impl<T: SessionStream> SessionData<T> {
             Imap(trc::ImapEvent::RenameMailbox),
             SpanId = self.session_id,
             AccountId = account_id,
-            MailboxName = arguments.new_mailbox_name,
+            MailboxName = arguments.new_mailbox_name.clone(),
             MailboxId = mailbox_id,
             Elapsed = op_start.elapsed()
         );
 
-        let response = StatusResponse::completed(Command::Rename).with_tag(arguments.tag);
+        let response = StatusResponse::completed(Command::Rename).with_tag(arguments.tag.clone());
         Ok(match objectid {
             Some(objectid) => response.with_code(ResponseCode::ObjectId(objectid)),
             None => response,

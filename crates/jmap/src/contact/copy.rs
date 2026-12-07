@@ -5,6 +5,7 @@
  */
 
 use crate::{
+    api::attempt::SetAttempt,
     api::metadata::{
         MetadataPatches, MetadataPreload, MetadataType, MetadataWriter, NewMetadata, ObjectMetadata,
     },
@@ -56,6 +57,15 @@ pub trait JmapContactCardCopy: Sync + Send {
         session: &HttpSessionData,
         using: CapabilityIds,
     ) -> impl Future<Output = trc::Result<CopyResponse<contact::ContactCard>>> + Send;
+
+    fn apply_contact_card_copy<'x>(
+        &self,
+        request: CopyRequest<'x, contact::ContactCard>,
+        access_token: &AccessToken,
+        next_call: &mut Option<Call<RequestMethod<'x>>>,
+        using: CapabilityIds,
+        attempt: SetAttempt,
+    ) -> impl Future<Output = trc::Result<CopyResponse<contact::ContactCard>>> + Send;
 }
 
 impl JmapContactCardCopy for Server {
@@ -66,6 +76,33 @@ impl JmapContactCardCopy for Server {
         next_call: &mut Option<Call<RequestMethod<'x>>>,
         _session: &HttpSessionData,
         using: CapabilityIds,
+    ) -> trc::Result<CopyResponse<contact::ContactCard>> {
+        let retry = request.clone();
+        match self
+            .apply_contact_card_copy(request, access_token, next_call, using, SetAttempt::First)
+            .await
+        {
+            Err(err) if err.is_assertion_failure() => {
+                self.apply_contact_card_copy(
+                    retry,
+                    access_token,
+                    next_call,
+                    using,
+                    SetAttempt::Retry,
+                )
+                .await
+            }
+            result => result,
+        }
+    }
+
+    async fn apply_contact_card_copy<'x>(
+        &self,
+        request: CopyRequest<'x, contact::ContactCard>,
+        access_token: &AccessToken,
+        next_call: &mut Option<Call<RequestMethod<'x>>>,
+        using: CapabilityIds,
+        attempt: SetAttempt,
     ) -> trc::Result<CopyResponse<contact::ContactCard>> {
         let account_id = request.account_id.document_id();
         let from_account_id = request.from_account_id.document_id();
@@ -78,14 +115,22 @@ impl JmapContactCardCopy for Server {
         }
         let metadata = ObjectMetadata::new(self, access_token, using, MetadataType::ContactCard);
         let sampled = metadata.viewer_change_id(self, account_id).await?;
-        let cache = self
-            .fetch_groupware_resources(
+        let cache = if attempt.reads_current() {
+            self.fetch_current_groupware_resources(
                 access_token.account_id(),
                 account_id,
                 SyncCollection::AddressBook,
             )
             .await
-            .caused_by(trc::location!())?;
+        } else {
+            self.fetch_groupware_resources(
+                access_token.account_id(),
+                account_id,
+                SyncCollection::AddressBook,
+            )
+            .await
+        }
+        .caused_by(trc::location!())?;
         let old_state = sampled.assert_state(cache.get_state(false), &request.if_in_state)?;
         let mut response = CopyResponse {
             from_account_id: request.from_account_id,
@@ -247,8 +292,10 @@ impl JmapContactCardCopy for Server {
 
         // Write changes
         if !batch.is_empty() {
+            let atomic = !batch.has_commit_points();
             let assigned_ids = match metadata_writer.commit(self, batch).await {
                 Ok(assigned_ids) => assigned_ids,
+                Err(err) if attempt.propagates(&err, atomic) => return Err(err),
                 Err(err) if err.is_assertion_failure() => {
                     for (create_id, _) in created_slots {
                         response.not_created.append(

@@ -428,12 +428,9 @@ impl Listeners {
         // Spawn listeners
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
         for server in self.servers {
-            let acceptor = self
-                .tcp_acceptors
-                .remove(&server.id)
-                .unwrap_or(TcpAcceptor::Plain);
-
-            spawn(server, acceptor, shutdown_rx.clone());
+            if let Some(acceptor) = self.tcp_acceptors.remove(&server.id) {
+                spawn(server, acceptor, shutdown_rx.clone());
+            }
         }
         (shutdown_tx, shutdown_rx)
     }
@@ -458,7 +455,7 @@ impl TcpListener {
     }
 
     fn is_bound_to(&self, local_addr: SocketAddr) -> bool {
-        local_addr.ip() == self.addr.ip()
+        (self.addr.ip().is_unspecified() || local_addr.ip() == self.addr.ip())
             && local_addr.port() != 0
             && (self.addr.port() == 0 || local_addr.port() == self.addr.port())
     }

@@ -6,9 +6,10 @@
 
 use crate::{
     core::{Session, SessionAddress},
-    queue::{RCPT_EXPANDED, RCPT_REWRITTEN},
+    queue::{RCPT_NOTIFY_MASK, RCPT_REWRITTEN},
     scripts::ScriptResult,
 };
+use ahash::AHashSet;
 use common::{
     KV_GREYLIST,
     config::smtp::session::Stage,
@@ -18,11 +19,14 @@ use common::{
 use compact_str::CompactString;
 use smtp_proto::{
     RCPT_NOTIFY_DELAY, RCPT_NOTIFY_FAILURE, RCPT_NOTIFY_NEVER, RCPT_NOTIFY_SUCCESS, RcptTo,
+    request::parser::POSTMASTER,
 };
 use std::borrow::Cow;
 use store::dispatch::lookup::KeyValue;
 use trc::{SecurityEvent, SmtpEvent};
 use utils::DomainPart;
+
+const LINEAR_DEDUP_MAX: usize = 16;
 
 impl<T: SessionStream> Session<T> {
     pub async fn handle_rcpt_to(&mut self, to: RcptTo<Cow<'_, str>>) -> Result<(), ()> {
@@ -71,14 +75,28 @@ impl<T: SessionStream> Session<T> {
                 .await;
         }
 
+        if to.address.is_empty() {
+            trc::event!(
+                Smtp(SmtpEvent::InvalidRecipientAddress),
+                SpanId = self.data.session_id,
+            );
+            return self
+                .write(b"501 5.1.3 Bad destination mailbox address syntax.\r\n")
+                .await;
+        }
+
         // Build RCPT
-        let address_lcase = to.address.to_lowercase_address(true);
-        // FORK: the address as received, before any rewriting
-        let original_to = address_lcase.clone();
+        let default_domain = &self.server.core.email.default_domain_name;
+        let address = if to.address.eq_ignore_ascii_case(POSTMASTER) && !default_domain.is_empty() {
+            format!("{POSTMASTER}@{default_domain}")
+        } else {
+            to.address.into_owned()
+        };
+        let address_lcase = address.to_lowercase_address(true);
         let rcpt = SessionAddress {
             domain: address_lcase.domain_part().into(),
             address_lcase,
-            address: to.address.into_owned(),
+            address,
             flags: to.flags,
             dsn_info: to.orcpt.map(|e| e.into_owned()),
         };
@@ -117,6 +135,13 @@ impl<T: SessionStream> Session<T> {
                 .iter()
                 .any(|h| h.run_on_stage.contains(&Stage::Rcpt))
         {
+            let received = self
+                .data
+                .rcpt_to
+                .last()
+                .map(|rcpt| rcpt.address_lcase.clone())
+                .unwrap_or_default();
+
             // Sieve filtering
             if let Some((script, script_id)) = rcpt_script {
                 match self
@@ -168,6 +193,12 @@ impl<T: SessionStream> Session<T> {
                 }
             }
 
+            if let Some(rcpt) = self.data.rcpt_to.last_mut()
+                && rcpt.address_lcase != received
+            {
+                rcpt.mark_rewritten(received);
+            }
+
             // Check for duplicates
             let (rcpt, previous) = self.data.rcpt_to.split_last().unwrap();
             if previous.contains(rcpt) {
@@ -191,23 +222,15 @@ impl<T: SessionStream> Session<T> {
             .rcpt_resolve(&rcpt.address_lcase, true, self.data.session_id)
             .await
         {
-            Ok(RcptResolution::Accept) => {
-                // FORK: a script, milter, hook or the rewrite expression
-                // changed the recipient, record the address as received
-                if let Some(rcpt) = self.data.rcpt_to.last_mut()
-                    && rcpt.address_lcase != original_to
-                {
-                    rcpt.flags |= RCPT_REWRITTEN;
-                    rcpt.dsn_info = Some(original_to.clone());
-                }
-            }
+            Ok(RcptResolution::Accept) => {}
             Ok(RcptResolution::Rewrite(address)) => {
                 let orig_addr = self.data.rcpt_to.pop().unwrap();
                 let mut new_addr = SessionAddress::new(address);
 
                 if !self.data.rcpt_to.contains(&new_addr) {
-                    new_addr.flags = orig_addr.flags | RCPT_REWRITTEN; // FORK
-                    new_addr.dsn_info = Some(original_to.clone()); // FORK
+                    new_addr.flags = orig_addr.flags;
+                    new_addr.dsn_info = orig_addr.dsn_info;
+                    new_addr.mark_rewritten(orig_addr.address_lcase);
                     self.data.rcpt_to.push(new_addr);
                 } else {
                     trc::event!(
@@ -360,6 +383,12 @@ impl<T: SessionStream> Session<T> {
         // Expand list
         if let Some(members) = rcpt_members {
             let list_addr = self.data.rcpt_to.pop().unwrap();
+            let list_received = if list_addr.flags & RCPT_REWRITTEN != 0 {
+                list_addr.orig_address()
+            } else {
+                list_addr.address_lcase.as_str()
+            };
+            let mut expanded = Vec::with_capacity(members.len());
             for member in members.as_ref() {
                 let member_lcase = member.to_lowercase();
                 let is_local = match self
@@ -379,16 +408,16 @@ impl<T: SessionStream> Session<T> {
                     }
                 };
 
-                let address = if is_local {
-                    member.to_string()
+                let rewritten = if is_local {
+                    None
                 } else {
                     match self
                         .server
                         .rcpt_resolve(&member_lcase, false, self.data.session_id)
                         .await
                     {
-                        Ok(RcptResolution::Rewrite(address)) => address,
-                        Ok(_) => member.to_string(),
+                        Ok(RcptResolution::Rewrite(address)) => Some(address),
+                        Ok(_) => None,
                         Err(err) => {
                             trc::error!(
                                 err.span_id(self.data.session_id)
@@ -396,25 +425,65 @@ impl<T: SessionStream> Session<T> {
                                     .details("Failed to resolve mailing list member.")
                                     .ctx(trc::Key::To, CompactString::from(member.as_ref()))
                             );
-                            member.to_string()
+                            None
                         }
                     }
                 };
 
-                let mut member_addr = SessionAddress::new(address);
-                if !self.data.rcpt_to.contains(&member_addr)
-                    && member_addr.address_lcase != list_addr.address_lcase
-                {
-                    member_addr.dsn_info = Some(original_to.clone()); // FORK
-                    // FORK: the message reached the list, what happens to a
-                    // member's copy is not reported back to the sender
-                    member_addr.flags = (list_addr.flags
-                        & !(RCPT_NOTIFY_SUCCESS | RCPT_NOTIFY_FAILURE | RCPT_NOTIFY_DELAY))
-                        | RCPT_NOTIFY_NEVER
-                        | RCPT_REWRITTEN
-                        | RCPT_EXPANDED;
-                    self.data.rcpt_to.push(member_addr);
+                let mut member_addr = match rewritten {
+                    Some(address) => SessionAddress::new(address),
+                    None => SessionAddress::with_lcase(member.to_string(), member_lcase),
+                };
+                if member_addr != list_addr {
+                    member_addr.dsn_info = Some(list_received.to_string());
+                    member_addr.flags =
+                        (list_addr.flags & !RCPT_NOTIFY_MASK) | RCPT_NOTIFY_NEVER | RCPT_REWRITTEN;
+                    expanded.push(member_addr);
                 }
+            }
+
+            if expanded.is_empty() {
+                trc::event!(
+                    Smtp(SmtpEvent::MailboxDoesNotExist),
+                    SpanId = self.data.session_id,
+                    To = list_addr.address_lcase.clone(),
+                );
+
+                return self
+                    .rcpt_error(
+                        b"550 5.1.1 Mailbox does not exist.\r\n",
+                        list_addr.address_lcase,
+                    )
+                    .await;
+            }
+
+            if self.data.rcpt_to.len() + expanded.len() <= LINEAR_DEDUP_MAX {
+                for member_addr in expanded {
+                    if !self.data.rcpt_to.contains(&member_addr) {
+                        self.data.rcpt_to.push(member_addr);
+                    }
+                }
+            } else {
+                let mut envelope: AHashSet<&str> =
+                    AHashSet::with_capacity(self.data.rcpt_to.len() + expanded.len());
+                envelope.extend(
+                    self.data
+                        .rcpt_to
+                        .iter()
+                        .map(|rcpt| rcpt.address_lcase.as_str()),
+                );
+                let mut is_new = Vec::with_capacity(expanded.len());
+                is_new.extend(
+                    expanded
+                        .iter()
+                        .map(|member_addr| envelope.insert(member_addr.address_lcase.as_str())),
+                );
+                self.data.rcpt_to.extend(
+                    expanded
+                        .into_iter()
+                        .zip(is_new)
+                        .filter_map(|(member_addr, is_new)| is_new.then_some(member_addr)),
+                );
             }
         }
 
@@ -427,11 +496,7 @@ impl<T: SessionStream> Session<T> {
         self.data.rcpt_errors += 1;
         let has_too_many_errors = self.data.rcpt_errors >= self.params.rcpt_errors_max;
 
-        match self
-            .server
-            .is_rcpt_fail2banned(self.data.remote_ip, &rcpt)
-            .await
-        {
+        match self.server.is_rcpt_fail2banned(self.data.remote_ip).await {
             Ok(true) => {
                 trc::event!(
                     Security(SecurityEvent::AbuseBan),

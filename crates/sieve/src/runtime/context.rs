@@ -5,7 +5,6 @@
  */
 
 use super::Arena;
-use super::actions::action_editheader::unfold_value;
 use super::message::{
     edits::Edits,
     parts::{PartCursor, ROOT_PART, Scope, empty_message},
@@ -89,6 +88,7 @@ impl<'x> Context<'x> {
             pending: Pending::Idle,
             error: None,
             rejected: false,
+            hop_limited: false,
             included: Vec::new(),
             vars_global: AHashMap::new(),
             vars_env: AHashMap::new(),
@@ -111,13 +111,14 @@ impl<'x> Context<'x> {
             oom: Cell::new(false),
             dynamic_regexes: RefCell::new(AHashMap::new()),
             user_address: "".into(),
-            account_address: "".into(),
+            reply_address: "".into(),
             user_full_name: "".into(),
             current_time: super::platform::unix_time(),
             num_redirects: 0,
             num_instructions: 0,
             num_scanned_bytes: 0,
             num_out_messages: 0,
+            has_replied: false,
             last_message_id: 0,
             main_message_id: 0,
             virus_status: VirusStatus::Unknown,
@@ -445,7 +446,7 @@ impl<'x> Context<'x> {
                 let test = ops::TestValidExtList::decode(cur)?;
                 self.pos = cur.pos;
                 {
-                    let result = self.test_valid_ext_list(script, &test)?;
+                    let result = self.test_valid_ext_list(script, &test, handler)?;
                     self.test_outcome(result)
                 }
             }
@@ -1088,10 +1089,8 @@ impl<'x> Context<'x> {
         self.user_address = from.into();
     }
 
-    /// FORK: the account's own address. Redirects to it are suppressed like
-    /// redirects to the user address.
-    pub fn set_account_address(&mut self, address: impl Into<Cow<'x, str>>) {
-        self.account_address = address.into();
+    pub fn set_reply_address(&mut self, address: impl Into<Cow<'x, str>>) {
+        self.reply_address = address.into();
     }
 
     pub fn with_user_address(mut self, from: impl Into<Cow<'x, str>>) -> Self {
@@ -1101,8 +1100,7 @@ impl<'x> Context<'x> {
 
     pub fn set_user_full_name(&mut self, name: &str) {
         let mut name_ = String::with_capacity(name.len());
-        // FORK: the name goes in the From header of generated messages
-        for ch in unfold_value(name).chars() {
+        for ch in name.chars() {
             if ['\"', '\\'].contains(&ch) {
                 name_.push('\\');
             }
@@ -1198,8 +1196,17 @@ impl<'x> Context<'x> {
         self.main_message_id > 0
     }
 
+    pub fn is_hop_limited(&self) -> bool {
+        self.hop_limited
+    }
+
     pub(crate) fn user_from_field(&self) -> String {
-        if !self.user_full_name.is_empty() {
+        // FORK: a message that arrived at another address of the account is
+        // answered from that address, without the account's name, so that
+        // generated messages do not disclose the base address
+        if !self.reply_address.is_empty() {
+            self.reply_address.to_string()
+        } else if !self.user_full_name.is_empty() {
             format!("\"{}\" <{}>", self.user_full_name, self.user_address)
         } else {
             self.user_address.to_string()

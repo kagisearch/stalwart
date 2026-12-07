@@ -41,11 +41,11 @@ jobs:
       contents: read
       attestations: write
       packages: write
-    needs: [linux, windows, macos, freebsd]
+    needs: [linux, windows, freebsd]
     if: github.event_name == 'push' || inputs.Docker
     steps:
       - name: Install Cosign
-        uses: sigstore/cosign-installer@v4.1.2
+        uses: sigstore/cosign-installer@v4.1.3
       - name: Log In to GitHub Container Registry
         uses: docker/login-action@v4
         with:
@@ -277,7 +277,6 @@ jobs:
         uses: docker/bake-action@v7
         env:
           DOCKER_BUILD_RECORD_UPLOAD: false
-          GITHUB_TOKEN: ${{github.token}}
           TARGET: ${{matrix.target}}
           GHCR_REPO: ghcr.io/${{github.repository}}
           BUILD_ENV: ${{matrix.build_env}}
@@ -294,7 +293,7 @@ jobs:
           targets: ${{(github.event_name == 'push' || inputs.Docker) && 'build,image' || 'build'}}
 
       - name: Upload Artifacts
-        uses: actions/upload-artifact@v7.0.1
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: artifact-${{matrix.target}}
           path: |
@@ -311,7 +310,7 @@ jobs:
 
       - name: Upload digest
         if: github.event_name == 'push' || inputs.Docker
-        uses: actions/upload-artifact@v7.0.1
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: digests-${{matrix.suffix == '' && 'gnu' || 'musl'}}-${{ matrix.target }}
           path: ${{ runner.temp }}/digests/*
@@ -319,7 +318,7 @@ jobs:
           retention-days: 1
 
       - name: Upload GNU meta bake definition
-        uses: actions/upload-artifact@v7.0.1
+        uses: actions/upload-artifact@v7.0.2
         if: (github.event_name == 'push' || inputs.Docker) && endsWith(matrix.target,'gnu') && startsWith(matrix.target,'x86')
         with:
           name: bake-meta-gnu
@@ -328,7 +327,7 @@ jobs:
           retention-days: 1
 
       - name: Upload musl meta bake definition
-        uses: actions/upload-artifact@v7.0.1
+        uses: actions/upload-artifact@v7.0.2
         if: (github.event_name == 'push' || inputs.Docker) && endsWith(matrix.target,'musl') && startsWith(matrix.target,'x86')
         with:
           name: bake-meta-musl
@@ -358,60 +357,29 @@ jobs:
       - name: Build
         run: |
           rustup target add ${{matrix.target}}
-          cargo build --release --target ${{matrix.target}} -p stalwart --no-default-features --features "sqlite postgres mysql rocks s3 redis azure nats enterprise"
+          cargo build --release --target ${{matrix.target}} -p stalwart --no-default-features --features "sqlite postgres mysql rocks foundationdb s3 redis keep azure nats enterprise exchange"
           mkdir -p artifacts
           mv ./target/${{matrix.target}}/release/stalwart.exe ./artifacts/stalwart.exe
 
       - name: Upload Artifacts
-        uses: actions/upload-artifact@v7.0.1
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: artifact-${{matrix.target}}
           path: artifacts
 
   macos:
-    name: Build / ${{matrix.target}}
-    runs-on: macos-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - target: aarch64-apple-darwin
-          - target: x86_64-apple-darwin
+    name: Dispatch macOS build
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
     steps:
-      - name: Checkout
-        uses: actions/checkout@v7
-
-      - name: Run sccache-cache
-        uses: mozilla-actions/sccache-action@v0.0.11
-        with:
-          disable_annotations: true
-
-      #- name: Build FoundationDB Edition
-      #  env:
-      #    GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      #  run: |
-      #    rustup target add ${{matrix.target}}
-      #    # Pin FoundationDB 7.4.x (Apple publishes these as prereleases)
-      #    curl --retry 5 -Lso foundationdb.pkg "$(gh api -X GET /repos/apple/foundationdb/releases --jq '[.[] | select(.tag_name | startswith("7.4."))] | sort_by(.tag_name | split(".") | map(tonumber)) | reverse | .[0].assets[] | select(.name | test("${{startsWith(matrix.target, 'x86') && 'x86_64' || 'arm64'}}" + ".pkg$")) | .browser_download_url')"
-      #    echo "=== Package contents ==="
-      #    pkgutil --payload-files foundationdb.pkg || true
-      #    sudo installer -allowUntrusted -verbose -dumplog -pkg foundationdb.pkg -target /
-      #    cargo build --release --target ${{matrix.target}} -p stalwart --no-default-features --features "foundationdb s3 redis nats enterprise"
-      #    mkdir -p artifacts
-      #    mv ./target/${{matrix.target}}/release/stalwart ./artifacts/stalwart-foundationdb
-
-      - name: Build
-        run: |
-          rustup target add ${{matrix.target}}
-          cargo build --release --target ${{matrix.target}} -p stalwart --no-default-features --features "sqlite postgres mysql rocks s3 redis azure nats enterprise"
-          mkdir -p artifacts
-          mv ./target/${{matrix.target}}/release/stalwart ./artifacts/stalwart
-
-      - name: Upload Artifacts
-        uses: actions/upload-artifact@v7.0.1
-        with:
-          name: artifact-${{matrix.target}}
-          path: artifacts
+      - name: Dispatch CI macOS
+        env:
+          GH_TOKEN: ${{ secrets.CI_RETRY_TOKEN || github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE: ${{ inputs.Release }}
+        run: gh workflow run ci-macos.yml --ref "$GITHUB_REF_NAME" -f Release="$RELEASE"
 
   freebsd:
     name: Build / ${{matrix.target}}
@@ -429,13 +397,42 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v7
 
+      - name: Free disk space
+        run: |
+          df -h /mnt /
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /usr/local/.ghcup /usr/local/share/powershell /usr/share/swift /opt/hostedtoolcache/CodeQL
+          sudo docker image prune --all --force || true
+          df -h /mnt /
+
+      - name: Add swap
+        run: |
+          swap_dir=""
+          for dir in /mnt /; do
+            if [ -d "$dir" ] && [ "$(df --output=avail -k "$dir" | tail -1)" -ge 18874368 ]; then
+              swap_dir="$dir"
+              break
+            fi
+          done
+          if [ -z "$swap_dir" ]; then
+            echo "Insufficient space for swap on /mnt or /, aborting swap setup"
+            df -h
+            exit 1
+          fi
+          sudo fallocate -l 16G "${swap_dir%/}/swapfile"
+          sudo chmod 600 "${swap_dir%/}/swapfile"
+          sudo mkswap "${swap_dir%/}/swapfile"
+          sudo swapon "${swap_dir%/}/swapfile"
+          sudo sysctl vm.swappiness=80
+          free -h
+          swapon --show
+
       - name: Build in FreeBSD VM
         uses: vmactions/freebsd-vm@v1
         with:
           release: "15.1"
           arch: ${{matrix.arch}}
           usesh: true
-          mem: 14336
+          mem: 24576
           cpu: 4
           sync: rsync
           copyback: true
@@ -452,19 +449,20 @@ jobs:
             pkg update -f
             env ASSUME_ALWAYS_YES=yes pkg bootstrap -f
             pkg update -f
-            pkg install -y rust gmake llvm rocksdb
+            pkg install -y rust gmake cmake rust-bindgen-cli llvm rocksdb
             rustc --version
           run: |
             set -e
+            sysctl vfs.zfs.arc.max=1073741824 || sysctl vfs.zfs.arc_max=1073741824 || true
             export CARGO_TARGET_DIR=/tmp/target
             export CARGO_TERM_COLOR=always
             export CARGO_NET_RETRY=10
-            cargo build --release -p stalwart --no-default-features --features "sqlite postgres mysql rocks s3 redis azure nats enterprise"
+            cargo build --release -p stalwart --no-default-features --features "sqlite postgres mysql rocks foundationdb s3 redis keep azure nats enterprise exchange"
             mkdir -p artifacts
             cp /tmp/target/release/stalwart artifacts/stalwart
 
       - name: Upload Artifacts
-        uses: actions/upload-artifact@v7.0.1
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: artifact-${{matrix.target}}
           path: artifacts
@@ -476,7 +474,7 @@ jobs:
       contents: write
       attestations: write
     if: github.event_name == 'push' || inputs.Release
-    needs: [linux, windows, macos, freebsd]
+    needs: [linux, windows, freebsd]
     runs-on: ubuntu-latest
     steps:
       # Must run before artifacts are downloaded — checkout cleans the workspace.
@@ -503,10 +501,13 @@ jobs:
                   filename="${file%.*}"
                   extension="${file##*.}"
                   if [ "$extension" = "exe" ]; then
-                      7z a -tzip "${filename}-${archive_dir_name}.zip" "$file" > /dev/null
+                      archive="${filename}-${archive_dir_name}.zip"
+                      7z a -tzip "$archive" "$file" > /dev/null
                   else
-                      tar -czf "${filename}-${archive_dir_name}.tar.gz" "$file"
+                      archive="${filename}-${archive_dir_name}.tar.gz"
+                      tar -czf "$archive" "$file"
                   fi
+                  sha256sum "$archive" > "${archive}.sha256"
               done
               cd $BASE_DIR
           }
@@ -551,6 +552,7 @@ jobs:
           files: |
             archive/**/*.tar.gz
             archive/**/*.zip
+            archive/**/*.sha256
             archive/**/*.sigstore.json
           prerelease: ${{!startsWith(github.ref, 'refs/tags/') || null}}
           tag_name: ${{!startsWith(github.ref, 'refs/tags/') && 'nightly' || null}}
@@ -562,7 +564,7 @@ jobs:
 
   publish:
     name: Publish release
-    needs: [linux, windows, macos, freebsd, multiarch, release]
+    needs: [linux, windows, freebsd, multiarch, release]
     if: startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
     permissions:
@@ -575,7 +577,7 @@ jobs:
 
   cleanup:
     name: Cleanup failed release
-    needs: [linux, windows, macos, freebsd, multiarch, release]
+    needs: [linux, windows, freebsd, multiarch, release]
     if: failure() && startsWith(github.ref, 'refs/tags/') && github.run_attempt >= 3
     runs-on: ubuntu-latest
     permissions:
@@ -584,4 +586,8 @@ jobs:
       - name: Delete draft release and tag
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release delete "${{ github.ref_name }}" --yes --cleanup-tag --repo "${{ github.repository }}" || true
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          gh release delete "$TAG" --yes --cleanup-tag || true
+          gh api -X DELETE "repos/$GH_REPO/git/refs/tags/$TAG" || true

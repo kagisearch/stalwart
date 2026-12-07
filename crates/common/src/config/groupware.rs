@@ -17,6 +17,8 @@ use std::str::FromStr;
 use store::registry::bootstrap::Bootstrap;
 use utils::template::Template;
 
+pub const DISPLAY_NAME_ACCOUNT: &str = "{account}";
+
 #[derive(Debug, Clone, Default)]
 pub struct GroupwareConfig {
     // DAV settings
@@ -34,6 +36,7 @@ pub struct GroupwareConfig {
     pub max_calendars_per_event: usize,
     pub max_expanded_query_duration: u64,
     pub max_availability_duration: u64,
+    pub share_free_busy: bool,
     pub availability_rate: Option<Rate>,
     pub max_attachments_size: usize,
     pub default_calendar_name: Option<String>,
@@ -67,9 +70,10 @@ pub struct GroupwareConfig {
     // Sharing settings
     pub max_shares_per_item: usize,
     pub allow_directory_query: bool,
+    pub list_mailing_lists: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Default, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash)]
 pub enum CalendarTemplateVariable {
     #[default]
     PageTitle,
@@ -93,6 +97,24 @@ pub enum CalendarTemplateVariable {
     LogoCid,
     OldValue,
     Rsvp,
+    BrandName,
+    Accent,
+    AccentText,
+    AccentInk,
+    AccentTint,
+    AccentTintStrong,
+    AccentInkDark,
+    AccentTintDark,
+    AccentTintStrongDark,
+    FooterText,
+    Links,
+    Label,
+    Url,
+    PoweredBy,
+    LogoSquare,
+    LogoWide,
+    LogoText,
+    BrandHeader,
 }
 
 impl GroupwareConfig {
@@ -135,6 +157,7 @@ impl GroupwareConfig {
                 .into_inner()
                 .as_secs(),
             max_availability_duration: calendar.max_availability_duration.into_inner().as_secs(),
+            share_free_busy: calendar.share_free_busy,
             availability_rate: calendar.availability_rate_limit,
             max_attachments_size: calendar.max_attachments_size as usize,
             max_vcard_size: book.max_v_card_size as usize,
@@ -150,10 +173,10 @@ impl GroupwareConfig {
             alarms_allow_external_recipients: alarm.allow_external_rcpts,
             alarms_from_name: alarm.from_name,
             alarms_from_email: alarm.from_address,
-            alarms_template: Template::parse(include_str!(concat!(
+            alarms_template: Template::parse(&email_template(include_str!(concat!(
                 env!("CARGO_MANIFEST_DIR"),
                 "/../../resources/html-templates/calendar-alarm.html.min"
-            )))
+            ))))
             .expect("Failed to parse calendar template"),
             itip_enabled: sched.enable,
             itip_auto_add: sched.auto_add_invitations,
@@ -178,44 +201,105 @@ impl GroupwareConfig {
             },
             max_shares_per_item: share.max_shares as usize,
             allow_directory_query: share.allow_directory_queries,
+            list_mailing_lists: share.allow_directory_queries && share.list_mailing_lists,
             itip_http_rsvp_expiration: sched.http_rsvp_link_expiry.into_inner().as_secs(),
-            itip_template: Template::parse(include_str!(concat!(
+            itip_template: Template::parse(&email_template(include_str!(concat!(
                 env!("CARGO_MANIFEST_DIR"),
                 "/../../resources/html-templates/calendar-invite.html.min"
-            )))
+            ))))
             .expect("Failed to parse calendar template"),
         }
     }
+}
+
+const EMAIL_ACCENT_COLORS: [(&str, &str); 8] = [
+    ("db2d54", "{{accent}}"),
+    ("fffffe", "{{accent_text}}"),
+    ("bf1f45", "{{accent_ink}}"),
+    ("fbe7ea", "{{accent_tint}}"),
+    ("f7d5db", "{{accent_tint_strong}}"),
+    ("ff8199", "{{accent_ink_dark}}"),
+    ("2f1a21", "{{accent_tint_dark}}"),
+    ("45212d", "{{accent_tint_strong_dark}}"),
+];
+
+fn email_template(source: &str) -> String {
+    let mut template = String::with_capacity(source.len() + 256);
+    let mut rest = source;
+    while let Some((head, tail)) = rest.split_once('#') {
+        template.push_str(head);
+        let variable = tail
+            .get(..6)
+            .filter(|_| !tail.as_bytes().get(6).is_some_and(u8::is_ascii_hexdigit))
+            .and_then(|color| {
+                EMAIL_ACCENT_COLORS
+                    .iter()
+                    .find(|(hex, _)| hex.eq_ignore_ascii_case(color))
+            });
+        match variable.zip(tail.get(6..)) {
+            Some(((_, variable), after)) => {
+                template.push_str(variable);
+                rest = after;
+            }
+            None => {
+                template.push('#');
+                rest = tail;
+            }
+        }
+    }
+    template.push_str(rest);
+    template
 }
 
 impl FromStr for CalendarTemplateVariable {
     type Err = String;
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
-        match s {
-            "page_title" => Ok(CalendarTemplateVariable::PageTitle),
-            "lang" => Ok(CalendarTemplateVariable::Lang),
-            "dir" => Ok(CalendarTemplateVariable::Dir),
-            "header" => Ok(CalendarTemplateVariable::Header),
-            "footer" => Ok(CalendarTemplateVariable::Footer),
-            "event_title" => Ok(CalendarTemplateVariable::EventTitle),
-            "event_description" => Ok(CalendarTemplateVariable::EventDescription),
-            "event_details" => Ok(CalendarTemplateVariable::EventDetails),
-            "action_url" => Ok(CalendarTemplateVariable::ActionUrl),
-            "action_name" => Ok(CalendarTemplateVariable::ActionName),
-            "attendees" => Ok(CalendarTemplateVariable::Attendees),
-            "attendees_title" => Ok(CalendarTemplateVariable::AttendeesTitle),
-            "key" => Ok(CalendarTemplateVariable::Key),
-            "value" => Ok(CalendarTemplateVariable::Value),
-            "link" => Ok(CalendarTemplateVariable::Link),
-            "logo_cid" => Ok(CalendarTemplateVariable::LogoCid),
-            "actions" => Ok(CalendarTemplateVariable::Actions),
-            "changed" => Ok(CalendarTemplateVariable::Changed),
-            "old_value" => Ok(CalendarTemplateVariable::OldValue),
-            "rsvp" => Ok(CalendarTemplateVariable::Rsvp),
-            "color" => Ok(CalendarTemplateVariable::Color),
-            _ => Err(format!("Unknown calendar template variable: {}", s)),
-        }
+        hashify::map!(
+            s.as_bytes(),
+            CalendarTemplateVariable,
+            "page_title" => CalendarTemplateVariable::PageTitle,
+            "lang" => CalendarTemplateVariable::Lang,
+            "dir" => CalendarTemplateVariable::Dir,
+            "header" => CalendarTemplateVariable::Header,
+            "footer" => CalendarTemplateVariable::Footer,
+            "event_title" => CalendarTemplateVariable::EventTitle,
+            "event_description" => CalendarTemplateVariable::EventDescription,
+            "event_details" => CalendarTemplateVariable::EventDetails,
+            "action_url" => CalendarTemplateVariable::ActionUrl,
+            "action_name" => CalendarTemplateVariable::ActionName,
+            "attendees" => CalendarTemplateVariable::Attendees,
+            "attendees_title" => CalendarTemplateVariable::AttendeesTitle,
+            "key" => CalendarTemplateVariable::Key,
+            "value" => CalendarTemplateVariable::Value,
+            "link" => CalendarTemplateVariable::Link,
+            "logo_cid" => CalendarTemplateVariable::LogoCid,
+            "actions" => CalendarTemplateVariable::Actions,
+            "changed" => CalendarTemplateVariable::Changed,
+            "old_value" => CalendarTemplateVariable::OldValue,
+            "rsvp" => CalendarTemplateVariable::Rsvp,
+            "color" => CalendarTemplateVariable::Color,
+            "brand_name" => CalendarTemplateVariable::BrandName,
+            "accent" => CalendarTemplateVariable::Accent,
+            "accent_text" => CalendarTemplateVariable::AccentText,
+            "accent_ink" => CalendarTemplateVariable::AccentInk,
+            "accent_tint" => CalendarTemplateVariable::AccentTint,
+            "accent_tint_strong" => CalendarTemplateVariable::AccentTintStrong,
+            "accent_ink_dark" => CalendarTemplateVariable::AccentInkDark,
+            "accent_tint_dark" => CalendarTemplateVariable::AccentTintDark,
+            "accent_tint_strong_dark" => CalendarTemplateVariable::AccentTintStrongDark,
+            "footer_text" => CalendarTemplateVariable::FooterText,
+            "links" => CalendarTemplateVariable::Links,
+            "label" => CalendarTemplateVariable::Label,
+            "url" => CalendarTemplateVariable::Url,
+            "powered_by" => CalendarTemplateVariable::PoweredBy,
+            "logo_square" => CalendarTemplateVariable::LogoSquare,
+            "logo_wide" => CalendarTemplateVariable::LogoWide,
+            "logo_text" => CalendarTemplateVariable::LogoText,
+            "brand_header" => CalendarTemplateVariable::BrandHeader,
+        )
+        .copied()
+        .ok_or_else(|| format!("Unknown calendar template variable: {s}"))
     }
 }
 

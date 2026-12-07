@@ -1,6 +1,6 @@
 [package]
 name = "email"
-version = "1.0.3"
+version = "1.2.4"
 edition = "2024"
 
 [dependencies]
@@ -16,7 +16,7 @@ groupware = { path =  "../groupware" }
 registry = { path =  "../registry" }
 crypto = { path = "../crypto" }
 text-extract = { path = "../text-extract" }
-mail-parser = { version = "1.0", features = ["full_encoding"] } 
+mail-parser = { version = "1.0.4", features = ["full_encoding"] } 
 mail-builder = { version = "2.0" }
 sieve-rs = { path = "../sieve" }
 tokio = { version = "1.54", features = ["net", "macros"] }
@@ -25,20 +25,20 @@ futures = "0.3"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "http2", "stream"] }
-rand = "0.8"
+rand = "0.10"
 hashify = "0.3"
-# FORK: organizational domain of a redirected message's From
-psl = "2"
 rkyv.workspace = true
 compact_str = "0.10.0"
 tinyvec = { version = "1.13.3", features = ["alloc"] }
 bytecount = "0.6"
+encodify = "1.0"
+percent-encoding = "2.3.2"
+blake3 = "1.8"
 
 [features]
 enterprise = ["utils/enterprise", "store/enterprise", "trc/enterprise", "jmap_proto/enterprise", "common/enterprise", "groupware/enterprise", "registry/enterprise"]
 
 [dev-dependencies]
-encodify = "1.0"
 tokio = { version = "1.54", features = ["full"] }
 serde_json = "1.0"
 
