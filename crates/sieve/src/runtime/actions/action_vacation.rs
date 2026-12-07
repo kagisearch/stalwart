@@ -5,6 +5,7 @@
  */
 
 use super::super::tests::TestResult;
+use super::action_editheader::write_header_value;
 use crate::runtime::platform;
 use crate::{
     Context, Envelope, Sieve,
@@ -242,7 +243,13 @@ impl<'x> Context<'x> {
         if vacation_subject.is_empty() {
             vacation_subject = self.runtime.vacation_default_subject.as_ref().into();
         }
-        let vacation_body = self.eval_value(script, vacation.reason)?.into_string();
+        let reason = self.eval_value(script, vacation.reason)?.into_string();
+        // FORK: a MIME reason only adds the MIME fields of its entity
+        let vacation_body = if vacation.mime {
+            self.mime_entity(&reason)
+        } else {
+            Cow::Borrowed(reason.as_ref())
+        };
         let message_len = vacation_body.len()
             + vacation_from.len()
             + vacation_to_full.map_or(vacation_to.len(), |t| t.len())
@@ -262,11 +269,11 @@ impl<'x> Context<'x> {
         write_header(&mut message, "Subject: ", vacation_subject.as_ref());
         if let Some(message_id) = message_id {
             message.extend_from_slice(b"In-Reply-To: <");
-            message.extend_from_slice(message_id.as_bytes());
+            write_header_value(&mut message, message_id);
             message.extend_from_slice(b">\r\n");
 
             message.extend_from_slice(b"References: <");
-            message.extend_from_slice(message_id.as_bytes());
+            write_header_value(&mut message, message_id);
             if let Some(references) = references {
                 message.extend_from_slice(b"> ");
                 message.extend_from_slice(references);
@@ -322,6 +329,7 @@ impl<'x> Context<'x> {
 
 fn write_header(buf: &mut Vec<u8>, name: &str, value: &str) {
     buf.extend_from_slice(name.as_bytes());
-    buf.extend_from_slice(value.as_bytes());
+    // FORK: a value from the script or the message cannot start a header
+    write_header_value(buf, value);
     buf.extend_from_slice(b"\r\n");
 }

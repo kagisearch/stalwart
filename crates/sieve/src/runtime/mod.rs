@@ -347,6 +347,15 @@ impl Runtime {
         }
     }
 
+    /// FORK: whether a script may not set or remove the header. Names compare
+    /// without regard to case. Every place a script supplies a header name
+    /// checks it here.
+    pub(crate) fn is_protected_header(&self, header_name: &HeaderName<'_>) -> bool {
+        self.protected_headers
+            .iter()
+            .any(|name| name == header_name)
+    }
+
     pub fn with_protected_header(mut self, header_name: impl Into<Cow<'static, str>>) -> Self {
         self.set_protected_header(header_name);
         self

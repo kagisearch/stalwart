@@ -14,3 +14,7 @@ pub mod action_notify;
 pub mod action_redirect;
 pub mod action_set;
 pub mod action_vacation;
+
+#[cfg(test)]
+#[path = "../../../../../../stalwart-tests/unit/sieve/src/runtime/actions/fork_tests.rs"]
+mod fork_tests;

@@ -30,7 +30,7 @@ impl<'x> Context<'x> {
 
         if !header_name.is_empty()
             && let Some(header_name) = HeaderName::parse(self.alloc_string(header_name))
-            && !self.runtime.protected_headers.contains(&header_name)
+            && !self.runtime.is_protected_header(&header_name)
         {
             let header_value = self.alloc_string(
                 self.eval_value(script, add.value)?
@@ -62,7 +62,7 @@ impl<'x> Context<'x> {
         let mut deleted_bytes = 0;
         let mut error = None;
 
-        if self.runtime.protected_headers.contains(&header_name) {
+        if self.runtime.is_protected_header(&header_name) {
             return Ok(());
         }
 
@@ -169,4 +169,10 @@ impl RemoveCrLf for &str {
         }
         header_value
     }
+}
+
+/// FORK: writes a header value without its CR and LF characters, which would
+/// end the header line and let the value start a header of its own.
+pub(crate) fn write_header_value(out: &mut Vec<u8>, value: &str) {
+    out.extend(value.bytes().filter(|ch| !matches!(ch, b'\r' | b'\n')));
 }

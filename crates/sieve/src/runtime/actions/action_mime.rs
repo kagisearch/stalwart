@@ -21,7 +21,7 @@ use crate::{
     },
 };
 use mail_parser::{HeaderName, MessageParser, PartKind};
-use std::fmt::Write;
+use std::{borrow::Cow, fmt::Write};
 
 #[cfg(not(all(test, stalwart_tests)))]
 use crate::runtime::platform;
@@ -42,9 +42,16 @@ impl<'x> Context<'x> {
         self.has_changes = true;
 
         let body = self.eval_value(script, replace.replacement)?.into_string();
-        let body = self.intern_cow(body);
-        let has_subject = replace.subject.tag != tag::NONE;
-        let has_from = replace.from.tag != tag::NONE;
+        let mut body = self.intern_cow(body);
+        // FORK: the entity only brings its MIME header fields, and a protected
+        // From or Subject is not replaced
+        if replace.mime {
+            body = self.intern_cow(self.mime_entity(body));
+        }
+        let has_subject = replace.subject.tag != tag::NONE
+            && !self.runtime.is_protected_header(&HeaderName::Subject);
+        let has_from =
+            replace.from.tag != tag::NONE && !self.runtime.is_protected_header(&HeaderName::From);
 
         let (format, encoding, encoded_len) = if replace.mime {
             TransferEncoding::select_entity(body)
@@ -99,7 +106,8 @@ impl<'x> Context<'x> {
             self.message_size += kept_size;
 
             let mut add_from = true;
-            if let Some(from) = self.eval_opt(script, replace.from)?
+            if has_from
+                && let Some(from) = self.eval_opt(script, replace.from)?
                 && !from.is_empty()
             {
                 let from = self.header_value(from.to_string().as_ref());
@@ -111,7 +119,8 @@ impl<'x> Context<'x> {
                 headers.push(self.new_header(HeaderName::From, from));
             }
 
-            if let Some(subject) = self.eval_opt(script, replace.subject)?
+            if has_subject
+                && let Some(subject) = self.eval_opt(script, replace.subject)?
                 && !subject.is_empty()
             {
                 let subject = self.header_value(subject.to_string().as_ref());
@@ -166,10 +175,11 @@ impl<'x> Context<'x> {
                 .to_string()
                 .as_ref()
                 .remove_crlf(self.runtime.max_header_size),
+            // FORK: a decoded subject can hold line breaks
             None => self
                 .root_text(&HeaderName::Subject)
                 .unwrap_or_default()
-                .to_string(),
+                .replace(['\r', '\n'], ""),
         };
 
         #[cfg(all(test, stalwart_tests))]
@@ -199,7 +209,7 @@ impl<'x> Context<'x> {
                 header_value = header_value.trim();
                 if !header_value.is_empty()
                     && let Some(name) = HeaderName::parse(header_name)
-                    && !self.runtime.protected_headers.contains(&name)
+                    && !self.runtime.is_protected_header(&name)
                 {
                     match &name {
                         HeaderName::Date => add_date = false,
@@ -289,6 +299,58 @@ impl<'x> Context<'x> {
         }
 
         self.assign_variable(script, extract.name, Variable::borrowed(value))
+    }
+
+    /// FORK: a MIME entity from a script (`vacation :mime`, `replace :mime`)
+    /// keeping only the MIME fields in its header block: `Content-*` and
+    /// `MIME-Version`, when not protected. No other field has a MIME meaning
+    /// in an entity (RFC 2045, section 2.4), and the entity's header block
+    /// becomes part of the header block it is placed under, so any other
+    /// field there would be a header the script added to the message. Lines
+    /// that are not a field, or the continuation of a kept one, are dropped
+    /// too. The header block ends at the first empty line, and the body after
+    /// it is left as written.
+    pub(crate) fn mime_entity<'y>(&self, entity: &'y str) -> Cow<'y, str> {
+        let mut kept = String::new();
+        let mut dropped = false;
+        let mut keep_field = false;
+        let mut body_start = entity.len();
+        let mut offset = 0;
+        for line in entity.split_inclusive('\n') {
+            let content = line
+                .strip_suffix('\n')
+                .map_or(line, |line| line.strip_suffix('\r').unwrap_or(line));
+            if content.is_empty() {
+                body_start = offset;
+                break;
+            }
+            offset += line.len();
+            keep_field = if content.contains('\r') {
+                // A CR on its own ends the line for some parsers
+                false
+            } else if content.starts_with([' ', '\t']) {
+                keep_field
+            } else {
+                content
+                    .split_once(':')
+                    .and_then(|(name, _)| HeaderName::parse(name.trim_end_matches([' ', '\t'])))
+                    .is_some_and(|name| {
+                        (name == HeaderName::MimeVersion || name.is_content_header())
+                            && !self.runtime.is_protected_header(&name)
+                    })
+            };
+            if keep_field {
+                kept.push_str(line);
+            } else {
+                dropped = true;
+            }
+        }
+        if dropped {
+            kept.push_str(&entity[body_start..]);
+            Cow::Owned(kept)
+        } else {
+            Cow::Borrowed(entity)
+        }
     }
 
     fn header_value(&self, value: &str) -> &'x str {

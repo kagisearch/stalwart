@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
 
+use super::action_editheader::write_header_value;
 use super::action_vacation::MAX_SUBJECT_LEN;
 use crate::runtime::platform;
 use crate::{
@@ -57,6 +58,16 @@ impl<'x> Context<'x> {
                 let Some(params) = parse_mailto(params) else {
                     return Ok(());
                 };
+                // FORK: an address with a line break is not an address
+                if params
+                    .to
+                    .iter()
+                    .chain(&params.cc)
+                    .chain(&params.bcc)
+                    .any(|address| address.contains(['\r', '\n']))
+                {
+                    return Ok(());
+                }
                 params
             } else {
                 MailtoMessage::default()
@@ -179,7 +190,7 @@ impl<'x> Context<'x> {
 
         let mut message = Vec::with_capacity(message_len);
         message.extend_from_slice(b"From: ");
-        message.extend_from_slice(from.as_bytes());
+        write_header_value(&mut message, from);
         message.extend_from_slice(b"\r\n");
 
         for (header, addresses) in [("To: ", &params.to), ("Cc: ", &params.cc)] {
@@ -205,6 +216,10 @@ impl<'x> Context<'x> {
         let mut has_date = false;
         let mut has_message_id = false;
         for (header, value) in &params.headers {
+            // FORK: the URI cannot set a protected header
+            if self.runtime.is_protected_header(header) {
+                continue;
+            }
             match header {
                 HeaderName::Subject => {
                     has_subject = value.into();
@@ -223,7 +238,7 @@ impl<'x> Context<'x> {
             }
             message.extend_from_slice(header.as_str().as_bytes());
             message.extend_from_slice(b": ");
-            message.extend_from_slice(value.as_bytes());
+            write_header_value(&mut message, value);
             message.extend_from_slice(b"\r\n");
         }
 
@@ -255,7 +270,10 @@ impl<'x> Context<'x> {
         } else {
             self.message.subject().unwrap_or_default()
         };
-        let mut iter = subject.chars().enumerate();
+        let mut iter = subject
+            .chars()
+            .filter(|ch| !matches!(ch, '\r' | '\n'))
+            .enumerate();
         let mut buf = [0; 4];
         #[allow(clippy::while_let_on_iterator)]
         while let Some((pos, char)) = iter.next() {
