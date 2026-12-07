@@ -47,6 +47,17 @@ pub struct IpcReceivers {
 
 pub mod built_info {
     include!(concat!(env!("OUT_DIR"), "/built.rs"));
+
+    // Nix builds have no .git for `built` to read, so nix/package.nix passes
+    // the commit in through these variables instead.
+    pub const COMMIT: Option<&str> = match GIT_COMMIT_HASH {
+        Some(commit) => Some(commit),
+        None => option_env!("STALWART_GIT_COMMIT"),
+    };
+    pub const DIRTY: bool = match GIT_DIRTY {
+        Some(dirty) => dirty,
+        None => option_env!("STALWART_GIT_DIRTY").is_some(),
+    };
 }
 
 const HELP: &str = concat!(
@@ -110,11 +121,11 @@ impl BootManager {
                     }
                     ("version" | "V", _) => {
                         println!("{}", env!("CARGO_PKG_VERSION"));
-                        if let Some(commit) = built_info::GIT_COMMIT_HASH {
+                        if let Some(commit) = built_info::COMMIT {
                             println!(
                                 "Git: {}{}{}",
                                 commit,
-                                if built_info::GIT_DIRTY.unwrap_or(false) {
+                                if built_info::DIRTY {
                                     "-dirty"
                                 } else {
                                     ""
@@ -271,12 +282,12 @@ impl BootManager {
                         Version = format!(
                             "{}{}{}",
                             env!("CARGO_PKG_VERSION"),
-                            if let Some(commit) = built_info::GIT_COMMIT_HASH {
+                            if let Some(commit) = built_info::COMMIT {
                                 format!("-{}", commit)
                             } else {
                                 "".to_string()
                             },
-                            if built_info::GIT_DIRTY.unwrap_or(false) {
+                            if built_info::DIRTY {
                                 "-dirty"
                             } else {
                                 ""
