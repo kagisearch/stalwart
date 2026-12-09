@@ -560,8 +560,8 @@ impl EmailIngest for Server {
                         extra_headers.push(HeaderId::X_SPAM_STATUS, result);
                     }
 
-                    // FORK: spam a Sieve fileinto :copy also filed under
-                    // labels still leaves the Inbox, see junk_inbox_filing.
+                    // FORK: spam a Sieve fileinto :copy also filed elsewhere
+                    // still leaves the Inbox, see junk_inbox_filing.
                     if is_spam
                         && junk_inbox_filing(&mut params.mailbox_ids)
                         && !params.keywords.contains(&Keyword::Junk)

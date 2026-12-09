@@ -286,14 +286,16 @@ fn delivered_as_spam(
     }
 }
 
-/// Files spam headed for the Inbox into Junk instead, keeping any other
-/// mailboxes a Sieve fileinto :copy added, and reports whether it did.
+/// Files spam headed for the Inbox into Junk alone, dropping the other
+/// mailboxes a Sieve fileinto :copy added: they are folders to IMAP clients,
+/// which would show the message there too. This matches the $Junk flag (see
+/// `apply_flag_filing`). Reports whether it did.
 pub(crate) fn junk_inbox_filing(mailbox_ids: &mut Vec<u32>) -> bool {
     if !mailbox_ids.contains(&INBOX_ID) {
         return false;
     }
-    mailbox_ids.retain(|&id| id != INBOX_ID && id != JUNK_ID);
-    mailbox_ids.insert(0, JUNK_ID);
+    mailbox_ids.clear();
+    mailbox_ids.push(JUNK_ID);
     true
 }
 
@@ -1010,18 +1012,14 @@ mod tests {
     }
 
     #[test]
-    fn junk_inbox_filing_keeps_labels() {
+    fn junk_inbox_filing_files_into_junk_alone() {
         let mut ids = vec![INBOX_ID];
         assert!(junk_inbox_filing(&mut ids));
         assert_eq!(ids, vec![JUNK_ID]);
 
         let mut ids = vec![16, INBOX_ID];
         assert!(junk_inbox_filing(&mut ids));
-        assert_eq!(ids, vec![JUNK_ID, 16]);
-
-        let mut ids = vec![JUNK_ID, INBOX_ID, 16];
-        assert!(junk_inbox_filing(&mut ids));
-        assert_eq!(ids, vec![JUNK_ID, 16]);
+        assert_eq!(ids, vec![JUNK_ID]);
 
         let mut ids = vec![16];
         assert!(!junk_inbox_filing(&mut ids));
