@@ -558,11 +558,13 @@ fn parse_mailto(uri: &str) -> Option<MailtoMessage> {
                 insert_address(&mut params, header, value);
                 has_addresses = true;
             }
-            State::ParamName => {
-                params
-                    .headers
-                    .push((HeaderName::Other(value.into()), String::new()));
-            }
+            // FORK: a name that ends the URI is resolved like one followed by
+            // a value, so the checks on header names apply to it, and an
+            // address field with no address adds nothing
+            State::ParamName => match HeaderName::parse(value) {
+                Some(HeaderName::To | HeaderName::Cc | HeaderName::Bcc) | None => (),
+                Some(header) => params.headers.push((header, String::new())),
+            },
             State::ParamValue(param) => match param {
                 Mailto::Header(header) => params.headers.push((header, value)),
                 Mailto::Body => params.body = value.into(),
