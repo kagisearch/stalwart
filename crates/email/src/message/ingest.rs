@@ -8,6 +8,7 @@ use crate::{
     mailbox::{INBOX_ID, JUNK_ID, TRASH_ID},
     message::{
         delivery::SenderAuthentication,
+        delivery_hooks::junk_inbox_filing,
         index::IndexMessage,
         ingest_metadata::IngestMetadata,
         messagedata::{EmailMessageData, MessageData, PendingMessageData},
@@ -559,8 +560,12 @@ impl EmailIngest for Server {
                         extra_headers.push(HeaderId::X_SPAM_STATUS, result);
                     }
 
-                    if is_spam && params.mailbox_ids == [INBOX_ID] {
-                        params.mailbox_ids[0] = JUNK_ID;
+                    // FORK: spam a Sieve fileinto :copy also filed elsewhere
+                    // still leaves the Inbox, see junk_inbox_filing.
+                    if is_spam
+                        && junk_inbox_filing(&mut params.mailbox_ids)
+                        && !params.keywords.contains(&Keyword::Junk)
+                    {
                         params.keywords.push(Keyword::Junk);
                     }
                 }
