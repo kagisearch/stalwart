@@ -1100,7 +1100,8 @@ impl<'x> Context<'x> {
 
     pub fn set_user_full_name(&mut self, name: &str) {
         let mut name_ = String::with_capacity(name.len());
-        for ch in name.chars() {
+        // FORK: the name goes in the From header of generated messages
+        for ch in name.chars().filter(|ch| !matches!(ch, '\r' | '\n')) {
             if ['\"', '\\'].contains(&ch) {
                 name_.push('\\');
             }

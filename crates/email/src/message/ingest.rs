@@ -422,9 +422,9 @@ impl EmailIngest for Server {
 
                 // Add delivered to header
                 if self.core.smtp.session.data.add_delivered_to {
-                    if let Some(original_to) = original_to {
-                        extra_headers.push(HeaderId::X_ORIGINAL_TO, original_to);
-                    }
+                    // FORK: written on every delivery, so that the first
+                    // X-Original-To of a message is always the server's
+                    extra_headers.push(HeaderId::X_ORIGINAL_TO, original_to.unwrap_or(deliver_to));
                     extra_headers.push(HeaderId::DELIVERED_TO, deliver_to);
                 }
 
