@@ -22,6 +22,7 @@ use common::Server;
 use compact_str::CompactString;
 use mail_parser::{HeaderName, Message, MessageParser};
 use sieve::MessageSource;
+use std::borrow::Cow;
 use trc::{AddContext, SieveEvent};
 use utils::{DomainPart, is_same_organizational_domain};
 
@@ -58,14 +59,17 @@ pub(super) async fn hosted_from<'a>(
 
 /// Whether `domain` is on the same organizational domain as `account_domain`,
 /// compared in ASCII form, so that a From written with the Unicode form of a
-/// domain of the account's organization matches it as well.
+/// domain of the account's organization matches it as well. A domain with no
+/// ASCII form is compared as written, as upstream does.
 pub(super) fn same_organization(domain: &str, account_domain: &str) -> bool {
-    domain
-        .to_ascii_domain()
-        .zip(account_domain.to_ascii_domain())
-        .is_some_and(|(domain, account_domain)| {
-            is_same_organizational_domain(&domain, &account_domain)
-        })
+    fn ascii(domain: &str) -> Cow<'_, str> {
+        match domain.to_ascii_domain() {
+            Some(Cow::Owned(ascii)) => Cow::Owned(ascii),
+            // Already in ASCII form, or with none
+            _ => Cow::Borrowed(domain),
+        }
+    }
+    is_same_organizational_domain(&ascii(domain), &ascii(account_domain))
 }
 
 /// Drops the generated replies and notifications that are not from an address
