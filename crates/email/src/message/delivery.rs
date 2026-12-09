@@ -249,7 +249,7 @@ impl MailDelivery for Server {
                                 },
                                 rcpt.is_spam(),
                                 false,
-                                true,
+                                false,
                             )
                             .await
                         }
