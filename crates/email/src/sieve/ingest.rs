@@ -55,7 +55,7 @@ use types::{
     keyword::Keyword,
     special_use::SpecialUse,
 };
-use utils::{DomainPart, is_same_organizational_domain, sanitize_email};
+use utils::{DomainPart, sanitize_email};
 
 struct SieveMessage<'x> {
     pub raw_message: Cow<'x, [u8]>,
@@ -1448,8 +1448,9 @@ fn aligned_from<'a>(message: &'a Message<'_>, account_domain: &str) -> Option<&'
         .flat_map(|addresses| addresses.mailboxes())
         .filter_map(|mailbox| mailbox.address())
         .find(|address| {
+            // FORK: compared in ASCII form
             address
                 .try_domain_part()
-                .is_some_and(|domain| is_same_organizational_domain(domain, account_domain))
+                .is_some_and(|domain| super::sender::same_organization(domain, account_domain))
         })
 }
