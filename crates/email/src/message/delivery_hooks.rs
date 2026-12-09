@@ -54,10 +54,9 @@ pub trait DeliveryHookIngest: Sync + Send {
     ///
     /// `params.source` must be `IngestSource::Smtp`. `spam_verdict` is the
     /// classifier's verdict for the recipient, `did_file_into` whether the
-    /// Sieve script filed the message explicitly and `did_keep` whether it
-    /// also kept it in the Inbox (always true without a script); the
-    /// `is_spam` handed to ingest is recomputed from them once the hooks have
-    /// run.
+    /// Sieve script filed the message explicitly and `did_file_into_inbox`
+    /// whether it filed it into the Inbox by name, role or id; the `is_spam`
+    /// handed to ingest is recomputed from them once the hooks have run.
     ///
     /// A message a hook discards is reported as ingested with a `change_id`
     /// of `u64::MAX`, the way a duplicate is, so the delivery succeeds without
@@ -67,7 +66,7 @@ pub trait DeliveryHookIngest: Sync + Send {
         params: IngestEmail<'_>,
         spam_verdict: bool,
         did_file_into: bool,
-        did_keep: bool,
+        did_file_into_inbox: bool,
     ) -> impl Future<Output = trc::Result<IngestedEmail>> + Send;
 }
 
@@ -77,7 +76,7 @@ impl DeliveryHookIngest for Server {
         mut params: IngestEmail<'_>,
         spam_verdict: bool,
         did_file_into: bool,
-        did_keep: bool,
+        did_file_into_inbox: bool,
     ) -> trc::Result<IngestedEmail> {
         let IngestSource::Smtp {
             deliver_to,
@@ -108,6 +107,7 @@ impl DeliveryHookIngest for Server {
             &params.mailbox_ids,
             &params.keywords,
             did_file_into,
+            delivered_as_spam(spam_verdict, &params.keywords, did_file_into_inbox),
             session_id,
         )
         .await?;
@@ -117,8 +117,6 @@ impl DeliveryHookIngest for Server {
                 ..Default::default()
             });
         }
-
-        let hook_filed = !hooks.mailbox_ids.is_empty();
 
         // Hook targets add to the Sieve or default filing, or replace it when
         // asked to.
@@ -136,13 +134,7 @@ impl DeliveryHookIngest for Server {
             }
         }
 
-        let is_spam = delivered_as_spam(
-            spam_verdict,
-            &params.keywords,
-            did_file_into,
-            did_keep,
-            hook_filed,
-        );
+        let is_spam = delivered_as_spam(spam_verdict, &params.keywords, did_file_into_inbox);
 
         if hooks.skip_inbox {
             params.mailbox_ids.retain(|&id| id != INBOX_ID);
@@ -264,34 +256,28 @@ fn normalize_preview(text: String) -> String {
 }
 
 /// Whether a message is ingested as spam. A $NotJunk or $Junk flag, from
-/// the script or a hook, overrides the classifier. Otherwise explicit filing
-/// takes the message out of the classifier's hands: a Sieve fileinto that
-/// cancelled the keep, or an effective hook fileInto. A fileinto :copy, or a
-/// fileinto followed by keep, only files a copy, and the verdict still decides
-/// where the kept message goes. An explicit fileinto "INBOX" is not a keep, so
-/// it still overrides the verdict.
-fn delivered_as_spam(
-    spam_verdict: bool,
-    keywords: &[Keyword],
-    did_file_into: bool,
-    did_keep: bool,
-    hook_filed: bool,
-) -> bool {
+/// the script or a hook, decides first. Otherwise the classifier's verdict
+/// holds unless the Sieve script filed the message into the Inbox by name,
+/// role or id, the usual way to keep a sender out of Junk. Filing into any
+/// other mailbox, by the script or a hook, leaves it: a rule matching the
+/// From address would otherwise move forged mail into a folder the user
+/// trusts.
+fn delivered_as_spam(spam_verdict: bool, keywords: &[Keyword], did_file_into_inbox: bool) -> bool {
     if keywords.contains(&Keyword::NotJunk) {
         false
     } else if keywords.contains(&Keyword::Junk) {
         true
     } else {
-        spam_verdict && !(did_file_into && !did_keep || hook_filed)
+        spam_verdict && !did_file_into_inbox
     }
 }
 
-/// Files spam headed for the Inbox into Junk alone, dropping the other
-/// mailboxes a Sieve fileinto :copy added: they are folders to IMAP clients,
-/// which would show the message there too. This matches the $Junk flag (see
-/// `apply_flag_filing`). Reports whether it did.
-pub(crate) fn junk_inbox_filing(mailbox_ids: &mut Vec<u32>) -> bool {
-    if !mailbox_ids.contains(&INBOX_ID) {
+/// Files spam into Junk alone, wherever the script or a hook filed it: other
+/// mailboxes are folders to IMAP clients, which would show the message there
+/// too. This matches the $Junk flag (see `apply_flag_filing`). Spam already
+/// set for the Trash stays there. Reports whether it filed into Junk.
+pub(crate) fn junk_filing(mailbox_ids: &mut Vec<u32>) -> bool {
+    if mailbox_ids.contains(&TRASH_ID) {
         return false;
     }
     mailbox_ids.clear();
@@ -364,8 +350,8 @@ struct DeliveryHookResult {
 /// Calls the enabled delivery hooks and merges their answers.
 ///
 /// `current_mailbox_ids`, `current_keywords` and `did_file_into` describe the
-/// filing chosen by the user's Sieve script (or the default Inbox filing) and
-/// are sent to the hooks.
+/// filing chosen by the user's Sieve script (or the default Inbox filing), and
+/// `is_spam` the spam verdict as it stands; all are sent to the hooks.
 #[allow(clippy::too_many_arguments)]
 async fn try_delivery_hook(
     server: &Server,
@@ -378,6 +364,7 @@ async fn try_delivery_hook(
     current_mailbox_ids: &[u32],
     current_keywords: &[Keyword],
     did_file_into: bool,
+    is_spam: bool,
     session_id: u64,
 ) -> trc::Result<DeliveryHookResult> {
     // No delivery hooks configured: nothing to do.
@@ -411,6 +398,7 @@ async fn try_delivery_hook(
             .collect(),
         flags: current_keywords.iter().map(|k| k.to_string()).collect(),
         filed_by_script: did_file_into,
+        is_spam,
     };
 
     let envelope = hooks::Envelope {
@@ -948,7 +936,7 @@ fn apply_replace_header_modifications(
 mod tests {
     use super::{
         apply_add_header_modifications, apply_flag_filing, apply_replace_header_modifications,
-        delivered_as_spam, junk_inbox_filing, normalize_preview, replace_contents,
+        delivered_as_spam, junk_filing, normalize_preview, replace_contents,
     };
     use crate::mailbox::{ARCHIVE_ID, DRAFTS_ID, INBOX_ID, JUNK_ID, SENT_ID, TRASH_ID};
     use mail_parser::MessageParser;
@@ -983,47 +971,34 @@ mod tests {
     }
 
     #[test]
-    fn spam_verdict_holds_for_a_kept_copy() {
-        // Arguments: spam verdict, flags, did_file_into, did_keep, hook_filed
-        // No script, or a script that only keeps
-        assert!(delivered_as_spam(true, &[], false, true, false));
-        // fileinto :copy "Label", or fileinto "Label" then keep
-        assert!(delivered_as_spam(true, &[], true, true, false));
-        // fileinto "Folder", or an explicit fileinto "INBOX", without keep
-        assert!(!delivered_as_spam(true, &[], true, false, false));
-        // A hook fileInto
-        assert!(!delivered_as_spam(true, &[], false, true, true));
+    fn spam_verdict_holds_unless_filed_into_the_inbox() {
+        // No script, a keep, a fileinto :copy, a folder or a hook fileInto
+        assert!(delivered_as_spam(true, &[], false));
+        // An explicit fileinto "INBOX"
+        assert!(!delivered_as_spam(true, &[], true));
         // Flags decide over filing
-        assert!(!delivered_as_spam(
-            true,
-            &[Keyword::NotJunk],
-            false,
-            true,
-            false
-        ));
-        assert!(delivered_as_spam(
-            false,
-            &[Keyword::Junk],
-            true,
-            false,
-            true
-        ));
-        assert!(!delivered_as_spam(false, &[], false, true, false));
+        assert!(!delivered_as_spam(true, &[Keyword::NotJunk], false));
+        assert!(delivered_as_spam(false, &[Keyword::Junk], true));
+        assert!(!delivered_as_spam(false, &[], false));
     }
 
     #[test]
-    fn junk_inbox_filing_files_into_junk_alone() {
+    fn junk_filing_files_into_junk_alone() {
         let mut ids = vec![INBOX_ID];
-        assert!(junk_inbox_filing(&mut ids));
+        assert!(junk_filing(&mut ids));
         assert_eq!(ids, vec![JUNK_ID]);
 
         let mut ids = vec![16, INBOX_ID];
-        assert!(junk_inbox_filing(&mut ids));
+        assert!(junk_filing(&mut ids));
         assert_eq!(ids, vec![JUNK_ID]);
 
         let mut ids = vec![16];
-        assert!(!junk_inbox_filing(&mut ids));
-        assert_eq!(ids, vec![16]);
+        assert!(junk_filing(&mut ids));
+        assert_eq!(ids, vec![JUNK_ID]);
+
+        let mut ids = vec![TRASH_ID];
+        assert!(!junk_filing(&mut ids));
+        assert_eq!(ids, vec![TRASH_ID]);
     }
 
     #[test]

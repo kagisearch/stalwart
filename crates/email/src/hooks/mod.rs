@@ -49,6 +49,12 @@ pub struct Filing {
     pub flags: Vec<String>,
     /// True when the user's Sieve script explicitly filed the message
     pub filed_by_script: bool,
+    /// The spam verdict as it stands before the hook: ingest files the
+    /// message into Junk unless the hook sets $NotJunk, or into Junk anyway
+    /// if the hook sets $Junk. Contacts and replies to the recipient's own
+    /// mail can still clear it at ingest.
+    #[serde(default)]
+    pub is_spam: bool,
 }
 
 /// The thread the message is expected to join in the recipient's account,
