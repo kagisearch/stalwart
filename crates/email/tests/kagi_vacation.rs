@@ -26,6 +26,7 @@ fn vacation_addresses_and_schedule_round_trip() {
         script.set_vacation(VacationResponse {
             is_enabled: enabled,
             kagi_address: address.map(str::to_string),
+            skip_screened: address.is_some() && address != Some("*"),
             from_date: Some(1_800_000_000),
             to_date: Some(1_800_086_399),
             text_body: Some("Away".to_string()),
@@ -176,6 +177,10 @@ fn vacation_matches_the_envelope_and_keeps_other_intervals() {
             if address.is_some() {
                 assert!(id.ends_with("kagi-autoresponder"));
                 assert_eq!(first, second);
+                assert_eq!(
+                    first,
+                    SeenIdHash::for_script(2, &format!("{id}:skip-screened"), true)
+                );
                 assert_ne!(first, SeenIdHash::for_script(1, id, false));
             } else {
                 assert_ne!(first, second);

@@ -16,7 +16,7 @@ use store::write::{Archive, ArchiveBytes, IndexPropertyClass, SearchIndex, now};
 use store::{Deserialize, IterateParams, U32_LEN, U64_LEN, ValueKey};
 use store::{
     roaring::RoaringBitmap,
-    write::{BatchBuilder, ValueClass},
+    write::{BatchBuilder, MergeResult, ValueClass},
 };
 use trc::AddContext;
 use types::collection::{Collection, SyncCollection, VanishedCollection};
@@ -215,7 +215,16 @@ impl EmailDeletion for Server {
             let mut batch = BatchBuilder::new();
             SeenIdHash::with_context(account_id, &mut batch);
             for hash in expired.by_ref() {
-                batch.clear(hash.class());
+                // A delivery may have renewed this interval since the scan.
+                batch.merge_fnc(hash.class(), move |_, value| {
+                    if let Some(value) = value
+                        && u64::deserialize(value)? <= cutoff
+                    {
+                        Ok(MergeResult::Delete)
+                    } else {
+                        Ok(MergeResult::Skip)
+                    }
+                });
                 if batch.is_large_batch() {
                     break;
                 }
