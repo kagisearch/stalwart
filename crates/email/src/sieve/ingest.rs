@@ -1010,9 +1010,12 @@ impl SieveScriptIngest for Server {
 
         // FORK: a reply to a message delivered for an address that is not the
         // account's own could only come from the base address, which the
-        // sender did not write to, and one to a sender that did not pass
-        // authentication goes to an address nobody proved
-        if !super::sender::sends_replies(is_own_address, sender_authentication.is_authenticated()) {
+        // sender did not write to, and one to an unverified return path may
+        // reach someone who never wrote
+        if !super::sender::sends_replies(
+            is_own_address,
+            return_path_status == ReturnPathStatus::Verified,
+        ) {
             super::sender::drop_replies(&mut generated, &mut seen_ids, vacation_id, session_id);
         }
 

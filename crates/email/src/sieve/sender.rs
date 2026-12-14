@@ -136,11 +136,12 @@ pub(super) fn is_own_address(
 
 /// Whether the vacation replies generated for a message are sent: only for a
 /// message delivered for one of the account's own addresses (see
-/// [`is_own_address`]), from a sender that passed authentication (DMARC, or
-/// an authenticated submission). A reply otherwise goes to a return path
-/// nobody proved, which may belong to someone who never wrote.
-pub(super) fn sends_replies(is_own_address: bool, sender_authenticated: bool) -> bool {
-    is_own_address && sender_authenticated
+/// [`is_own_address`]), with a verified return path (SPF passed for its
+/// domain, or an authenticated submission). A reply goes to the return path,
+/// so an unverified one may belong to someone who never wrote. A From that
+/// passes DMARC says nothing about the return path.
+pub(super) fn sends_replies(is_own_address: bool, return_path_verified: bool) -> bool {
+    is_own_address && return_path_verified
 }
 
 /// Drops the vacation replies generated for a message, and the duplicate
