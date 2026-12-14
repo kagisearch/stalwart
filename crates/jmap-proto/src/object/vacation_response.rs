@@ -25,6 +25,10 @@ pub enum VacationResponseProperty {
     Subject,
     TextBody,
     HtmlBody,
+    // FORK: automatic replies configured by Kagi Mail.
+    KagiAddress,
+    KagiEnabled,
+    KagiDisable,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -47,6 +51,9 @@ impl Property for VacationResponseProperty {
             VacationResponseProperty::IsEnabled => "isEnabled",
             VacationResponseProperty::ToDate => "toDate",
             VacationResponseProperty::Subject => "subject",
+            VacationResponseProperty::KagiAddress => "x:kagiAddress",
+            VacationResponseProperty::KagiEnabled => "x:kagiEnabled",
+            VacationResponseProperty::KagiDisable => "x:kagiDisable",
         }
         .into()
     }
@@ -108,6 +115,9 @@ impl VacationResponseProperty {
             b"textBody" => Some(VacationResponseProperty::TextBody),
             b"htmlBody" => Some(VacationResponseProperty::HtmlBody),
             b"subject" => Some(VacationResponseProperty::Subject),
+            b"x:kagiAddress" => Some(VacationResponseProperty::KagiAddress),
+            b"x:kagiEnabled" => Some(VacationResponseProperty::KagiEnabled),
+            b"x:kagiDisable" => Some(VacationResponseProperty::KagiDisable),
             _ => None,
         )
     }

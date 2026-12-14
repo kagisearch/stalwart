@@ -1234,6 +1234,11 @@ impl<'x> Context<'x> {
         self.runtime
     }
 
+    /// Whether this frame is executing the supplied script instance.
+    pub fn is_executing(&self, script: &Sieve<'_>) -> bool {
+        std::ptr::eq(self.script, script)
+    }
+
     pub fn instructions_executed(&self) -> usize {
         self.num_instructions
     }

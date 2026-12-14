@@ -104,7 +104,7 @@ pub(crate) async fn read_vacation(
     account_id: u32,
     read: ReplyRead,
 ) -> trc::Result<Option<VacationView>> {
-    let Some(vacation) = server
+    let Some((vacation, _)) = server
         .managed_vacation_read(account_id)
         .await
         .caused_by(trc::location!())?
@@ -218,10 +218,15 @@ async fn write_once(
         }
         _ => false,
     };
-    if !reply_changed && before == (vacation.is_enabled, vacation.from_date, vacation.to_date) {
+    let changed =
+        reply_changed || before != (vacation.is_enabled, vacation.from_date, vacation.to_date);
+    let enable_requested = edit.state.is_some() && vacation.is_enabled;
+    if let Err(err) = state.set_vacation(vacation, enable_requested) {
+        return Ok(Err(err));
+    }
+    if !changed {
         return Ok(Ok(()));
     }
-    state.script.set_vacation(vacation);
     if let Err(err) = server
         .managed_script_save(access_token, account_id, state)
         .await

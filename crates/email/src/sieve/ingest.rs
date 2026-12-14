@@ -71,6 +71,7 @@ struct SieveHandler<'x, 'r> {
     server: &'x Server,
     session_id: u64,
     script_hash: u32,
+    managed_script: Option<&'x Sieve<'x>>,
     cache: Option<Arc<MessageStoreCache>>,
     resolved: Vec<(MailboxQuery, Option<u32>)>,
     has_mailboxes: bool,
@@ -519,13 +520,22 @@ impl<'x> Handler<'x> for SieveHandler<'x, '_> {
         }
     }
 
-    fn duplicate_id(&mut self, _: &Context<'x>, id: &str, expiry: u64, last: bool) -> Reply<bool> {
+    fn duplicate_id(
+        &mut self,
+        ctx: &Context<'x>,
+        id: &str,
+        expiry: u64,
+        last: bool,
+    ) -> Reply<bool> {
         if expiry == 0 {
             self.last_duplicate_id = None;
             return Reply::Ready(false);
         }
 
-        let hash = SeenIdHash::new(self.script_hash, id);
+        let managed = self
+            .managed_script
+            .is_some_and(|script| ctx.is_executing(script));
+        let hash = SeenIdHash::for_script(self.script_hash, id, managed);
         self.last_duplicate_id = Some(hash);
         match self.checked_ids.get(&hash) {
             Some(result) => Reply::Ready(*result),
@@ -772,6 +782,7 @@ impl SieveScriptIngest for Server {
             server: self,
             session_id,
             script_hash: active_script.version.hash().unwrap_or_default(),
+            managed_script: (active_script.document_id == MANAGED_SCRIPT_ID).then_some(&script),
             cache,
             resolved: Vec::new(),
             has_mailboxes: false,
@@ -822,6 +833,7 @@ impl SieveScriptIngest for Server {
                 Ok(Status::Pending) => {
                     let input = match handler.pending.take() {
                         Some(PendingWork::Include { name }) => {
+                            let managed = is_managed_script(&name);
                             let script = if let Some((_, script)) = resolved_includes
                                 .iter()
                                 .find(|(resolved, _)| *resolved == name)
@@ -836,6 +848,10 @@ impl SieveScriptIngest for Server {
                             } else {
                                 None
                             };
+
+                            if managed {
+                                handler.managed_script = script;
+                            }
 
                             Input::Script(script)
                         }

@@ -17,8 +17,8 @@ mod addrbook;
 pub mod delete;
 pub mod index;
 pub mod ingest;
-mod sender; // FORK
 pub mod rules;
+mod sender; // FORK
 
 #[derive(Debug)]
 pub struct ActiveScript {
@@ -124,6 +124,26 @@ impl SeenIdHash {
     pub fn new(script_hash: u32, id: &str) -> Self {
         let mut hasher = blake3::Hasher::new();
         hasher.update(&script_hash.to_be_bytes());
+        Self::with_hasher(hasher, id)
+    }
+
+    /// The reserved managed script can use a stable, account-scoped key for
+    /// Kagi vacation replies so editing either script preserves suppression.
+    pub fn for_script(script_hash: u32, id: &str, from_managed_script: bool) -> Self {
+        if from_managed_script && id.starts_with("_v") && id.ends_with(rules::KAGI_VACATION_HANDLE)
+        {
+            Self::with_hasher(
+                blake3::Hasher::new_derive_key(
+                    "kagisearch/stalwart Kagi Mail automatic replies v1",
+                ),
+                id,
+            )
+        } else {
+            Self::new(script_hash, id)
+        }
+    }
+
+    fn with_hasher(mut hasher: blake3::Hasher, id: &str) -> Self {
         hasher.update(id.as_bytes());
         let mut hash = [0u8; Hash128::LEN];
         hasher.finalize_xof().fill(&mut hash);

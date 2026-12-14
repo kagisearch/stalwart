@@ -74,7 +74,8 @@ impl VacationResponseGet for Server {
             true
         };
         if do_get {
-            let vacation = self.managed_vacation_read(account_id).await?;
+            let saved = self.managed_vacation_read(account_id).await?;
+            let vacation = saved.as_ref().map(|(vacation, _)| vacation);
             let mut result = Map::with_capacity(properties.len());
             for property in &properties {
                 match property {
@@ -84,11 +85,11 @@ impl VacationResponseGet for Server {
                     VacationResponseProperty::IsEnabled => {
                         result.insert_unchecked(
                             VacationResponseProperty::IsEnabled,
-                            vacation.as_ref().is_some_and(|v| v.is_enabled),
+                            vacation.is_some_and(|v| v.is_enabled),
                         );
                     }
                     VacationResponseProperty::FromDate | VacationResponseProperty::ToDate => {
-                        let date = vacation.as_ref().and_then(|v| {
+                        let date = vacation.and_then(|v| {
                             if *property == VacationResponseProperty::FromDate {
                                 v.from_date
                             } else {
@@ -105,21 +106,36 @@ impl VacationResponseGet for Server {
                     VacationResponseProperty::Subject => {
                         result.insert_unchecked(
                             VacationResponseProperty::Subject,
-                            vacation.as_ref().and_then(|v| v.subject.clone()),
+                            vacation.and_then(|v| v.subject.clone()),
                         );
                     }
                     VacationResponseProperty::TextBody => {
                         result.insert_unchecked(
                             VacationResponseProperty::TextBody,
-                            vacation.as_ref().and_then(|v| v.text_body.clone()),
+                            vacation.and_then(|v| v.text_body.clone()),
                         );
                     }
                     VacationResponseProperty::HtmlBody => {
                         result.insert_unchecked(
                             VacationResponseProperty::HtmlBody,
-                            vacation.as_ref().and_then(|v| v.html_body.clone()),
+                            vacation.and_then(|v| v.html_body.clone()),
                         );
                     }
+                    VacationResponseProperty::KagiAddress => {
+                        result.insert_unchecked(
+                            VacationResponseProperty::KagiAddress,
+                            vacation.and_then(|v| v.kagi_address.clone()),
+                        );
+                    }
+                    VacationResponseProperty::KagiEnabled => {
+                        result.insert_unchecked(
+                            VacationResponseProperty::KagiEnabled,
+                            saved
+                                .as_ref()
+                                .is_some_and(|(_, stored_enabled)| *stored_enabled),
+                        );
+                    }
+                    VacationResponseProperty::KagiDisable => {}
                 }
             }
             response.list.push(result.into());

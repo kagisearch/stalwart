@@ -288,7 +288,9 @@ pub async fn save_rules(
     }
     let mut active = state.is_active();
     if edits.created || edits.updated || edits.destroyed {
-        active = state.script.runs_anything();
+        if !state.script.has_scoped_vacation() {
+            active = state.script.runs_anything();
+        }
         commit_changes(server, account_id, &sidecar, mem::take(&mut pending)).await?;
         match server
             .managed_script_save(access_token, account_id, state)
