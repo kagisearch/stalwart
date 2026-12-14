@@ -42,6 +42,12 @@ pub struct ManagedScriptState {
     activity: ManagedActivity,
 }
 
+pub struct ManagedVacationStatus {
+    pub vacation: Option<VacationResponse>,
+    pub stored_enabled: bool,
+    pub inactive_rules: bool,
+}
+
 enum Stored {
     Absent,
     Decoded {
@@ -92,12 +98,14 @@ pub trait ManagedSieveScript: Sync + Send {
         account_id: u32,
     ) -> impl Future<Output = trc::Result<ManagedScriptState>> + Send;
 
-    /// Return the effective response and the stored enable flag. An inactive Sieve
-    /// script can hide a stored enabled response until that script runs again.
+    /// Read the effective vacation response and its stored enable flag. When
+    /// requested, also check whether including managed would activate other
+    /// rules or whether the stored rules cannot be read safely.
     fn managed_vacation_read(
         &self,
         account_id: u32,
-    ) -> impl Future<Output = trc::Result<Option<(VacationResponse, bool)>>> + Send;
+        check_inactive_rules: bool,
+    ) -> impl Future<Output = trc::Result<ManagedVacationStatus>> + Send;
 
     fn managed_script_activity(
         &self,
@@ -153,24 +161,37 @@ impl ManagedSieveScript for Server {
     async fn managed_vacation_read(
         &self,
         account_id: u32,
-    ) -> trc::Result<Option<(VacationResponse, bool)>> {
-        let Some(mut vacation) = read_stored(self, account_id).await?.0.vacation else {
-            return Ok(None);
+        check_inactive_rules: bool,
+    ) -> trc::Result<ManagedVacationStatus> {
+        let (script, stored) = read_stored(self, account_id).await?;
+        let stored_enabled = script.vacation.as_ref().is_some_and(|v| v.is_enabled);
+        let has_rules = check_inactive_rules && script.has_enabled_rules();
+        let activity = if stored_enabled || has_rules {
+            self.managed_script_activity(account_id).await?
+        } else {
+            ManagedActivity::Unknown
         };
-        let stored_enabled = vacation.is_enabled;
-        if stored_enabled
-            && self
-                .managed_script_activity(account_id)
-                .await?
-                .is_inactive()
+        let mut vacation = script.vacation;
+        if activity.is_inactive()
+            && let Some(vacation) = &mut vacation
         {
             vacation.is_enabled = false;
         }
-        Ok(Some((vacation, stored_enabled)))
+        Ok(ManagedVacationStatus {
+            vacation,
+            stored_enabled,
+            inactive_rules: check_inactive_rules
+                && ((has_rules && !activity.is_active())
+                    || (stored_enabled && activity == ManagedActivity::Unknown)
+                    || matches!(stored, Stored::Undecodable { .. })),
+        })
     }
 
     async fn managed_script_activity(&self, account_id: u32) -> trc::Result<ManagedActivity> {
-        let active = self.sieve_script_get_active_id_cached(account_id).await?;
+        // Match SieveScript/get's stored state for reads that guard a later
+        // script edit. A replica's delivery cache can still show the previous
+        // active script after another replica commits the new state.
+        let active = self.sieve_script_get_active_id(account_id).await?;
         Ok(match active {
             Some(MANAGED_SCRIPT_ID) => ManagedActivity::Active,
             Some(document_id) => match self

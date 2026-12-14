@@ -130,8 +130,7 @@ impl SeenIdHash {
     /// The reserved managed script can use a stable, account-scoped key for
     /// Kagi vacation replies so editing either script preserves suppression.
     pub fn for_script(script_hash: u32, id: &str, from_managed_script: bool) -> Self {
-        if from_managed_script && id.starts_with("_v") && id.ends_with(rules::KAGI_VACATION_HANDLE)
-        {
+        if Self::is_scoped_vacation(id, from_managed_script) {
             Self::with_hasher(
                 blake3::Hasher::new_derive_key(
                     "kagisearch/stalwart Kagi Mail automatic replies v1",
@@ -141,6 +140,10 @@ impl SeenIdHash {
         } else {
             Self::new(script_hash, id)
         }
+    }
+
+    fn is_scoped_vacation(id: &str, from_managed_script: bool) -> bool {
+        from_managed_script && id.starts_with("_v") && id.ends_with(rules::KAGI_VACATION_HANDLE)
     }
 
     fn with_hasher(mut hasher: blake3::Hasher, id: &str) -> Self {

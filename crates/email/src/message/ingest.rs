@@ -71,6 +71,7 @@ pub struct IngestedEmail {
     pub size: usize,
     pub imap_uids: Vec<u32>,
     pub thread_recheck: Option<PendingThread>,
+    pub(crate) filed_in_junk_or_trash: bool,
 }
 
 pub enum PendingIngest {
@@ -401,6 +402,7 @@ impl EmailIngest for Server {
                 imap_uids: Vec::new(),
                 size: 0,
                 thread_recheck: None,
+                filed_in_junk_or_trash: false,
             }));
         }
 
@@ -1082,6 +1084,9 @@ impl EmailIngest for Server {
             size: size as usize,
             imap_uids,
             thread_recheck,
+            filed_in_junk_or_trash: mailbox_ids
+                .iter()
+                .any(|id| matches!(*id, JUNK_ID | TRASH_ID)),
         }
     }
 

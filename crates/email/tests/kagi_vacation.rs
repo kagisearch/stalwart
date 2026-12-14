@@ -6,7 +6,7 @@
 
 use email::sieve::{
     SeenIdHash,
-    rules::{ManagedRule, ManagedScript, VacationResponse},
+    rules::{ManagedRule, ManagedScript, SenderListKind, VacationResponse},
 };
 use registry::schema::structs::{MailRule, MailRuleActions, MailRuleCondition};
 use sieve::{
@@ -57,6 +57,45 @@ fn vacation_addresses_and_schedule_round_trip() {
         let saved = ManagedScript::decode(&compiled).unwrap();
         assert_eq!(saved, reopened);
         assert_eq!(saved.vacation, script.vacation);
+    }
+}
+
+#[test]
+fn enabled_rules_exclude_vacation_and_disabled_filters() {
+    let mut script = ManagedScript::default();
+    script.set_vacation(VacationResponse {
+        is_enabled: true,
+        ..Default::default()
+    });
+    let mut rule = MailRule {
+        name: "Away rule".to_string(),
+        is_enabled: false,
+        actions: MailRuleActions {
+            discard: true,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    rule.conditions.match_all.push(MailRuleCondition::IsAway);
+    script
+        .upsert(ManagedRule {
+            id: 1,
+            rule: rule.clone(),
+        })
+        .unwrap();
+    assert!(script.runs_anything());
+    assert!(!script.has_enabled_rules());
+    rule.is_enabled = true;
+    script.upsert(ManagedRule { id: 1, rule }).unwrap();
+    assert!(script.has_enabled_rules());
+
+    for kind in [SenderListKind::Safe, SenderListKind::Blocked] {
+        let mut script = ManagedScript::default();
+        script
+            .senders_mut(kind)
+            .insert("sender@example.org")
+            .unwrap();
+        assert!(script.has_enabled_rules());
     }
 }
 

@@ -74,8 +74,13 @@ impl VacationResponseGet for Server {
             true
         };
         if do_get {
-            let saved = self.managed_vacation_read(account_id).await?;
-            let vacation = saved.as_ref().map(|(vacation, _)| vacation);
+            let saved = self
+                .managed_vacation_read(
+                    account_id,
+                    properties.contains(&VacationResponseProperty::KagiInactiveRules),
+                )
+                .await?;
+            let vacation = saved.vacation.as_ref();
             let mut result = Map::with_capacity(properties.len());
             for property in &properties {
                 match property {
@@ -130,9 +135,13 @@ impl VacationResponseGet for Server {
                     VacationResponseProperty::KagiEnabled => {
                         result.insert_unchecked(
                             VacationResponseProperty::KagiEnabled,
-                            saved
-                                .as_ref()
-                                .is_some_and(|(_, stored_enabled)| *stored_enabled),
+                            saved.stored_enabled,
+                        );
+                    }
+                    VacationResponseProperty::KagiInactiveRules => {
+                        result.insert_unchecked(
+                            VacationResponseProperty::KagiInactiveRules,
+                            saved.inactive_rules,
                         );
                     }
                     VacationResponseProperty::KagiDisable => {}
