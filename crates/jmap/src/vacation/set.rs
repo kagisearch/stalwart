@@ -88,6 +88,8 @@ impl VacationResponseSet for Server {
         };
         let mut state = self.managed_script_load(account_id).await?;
         let mut vacation = state.script.vacation.take().unwrap_or_default();
+        let mut kagi_disable = false;
+        let mut enabled = None;
 
         for (property, mut value) in changes.into_expanded_object() {
             if let Err(err) = response.resolve_self_references(&mut value, 0, false) {
@@ -123,10 +125,37 @@ impl VacationResponseSet for Server {
                     vacation.to_date = u64::try_from(date.timestamp()).ok();
                 }
                 (Key::Property(VacationResponseProperty::IsEnabled), Value::Bool(value)) => {
-                    vacation.is_enabled = value;
+                    enabled = Some(value);
                 }
                 (Key::Property(VacationResponseProperty::IsEnabled), Value::Null) => {
-                    vacation.is_enabled = false;
+                    enabled = Some(false);
+                }
+                (Key::Property(VacationResponseProperty::KagiAddress), Value::Str(value)) => {
+                    let address = if value == "*" {
+                        Some("*".to_string())
+                    } else if !value
+                        .chars()
+                        .any(|ch| ch.is_whitespace() || ch.is_control())
+                    {
+                        utils::sanitize_envelope_address(&value)
+                    } else {
+                        None
+                    };
+                    let Some(address) = address else {
+                        return Ok(set_error(
+                            response,
+                            create_id,
+                            SetError::invalid_properties()
+                                .with_property(VacationResponseProperty::KagiAddress)
+                                .with_description(
+                                    "Expected an email address or '*' for all addresses.",
+                                ),
+                        ));
+                    };
+                    vacation.kagi_address = Some(address);
+                }
+                (Key::Property(VacationResponseProperty::KagiDisable), Value::Bool(value)) => {
+                    kagi_disable = value;
                 }
                 (Key::Property(VacationResponseProperty::Subject), Value::Null) => {
                     vacation.subject = None;
@@ -166,7 +195,30 @@ impl VacationResponseSet for Server {
             }
         }
 
-        state.script.set_vacation(vacation);
+        if kagi_disable && enabled != Some(false) {
+            return Ok(set_error(
+                response,
+                create_id,
+                SetError::invalid_properties()
+                    .with_property(VacationResponseProperty::KagiDisable)
+                    .with_description("x:kagiDisable requires isEnabled to be false."),
+            ));
+        }
+        if let Some(enabled) = enabled {
+            vacation.is_enabled = enabled;
+        }
+        if kagi_disable {
+            state.keep_activation();
+        }
+        if state.set_vacation(vacation, enabled == Some(true)).is_err() {
+            return Ok(set_error(
+                response,
+                create_id,
+                SetError::forbidden().with_description(
+                    "Another process modified the active Sieve script, please try again.",
+                ),
+            ));
+        }
         match self
             .managed_script_save(access_token, account_id, state)
             .await?

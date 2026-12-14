@@ -7,9 +7,9 @@
 use super::{
     AUTO_SUBMITTED_HEADER, AUTO_SUBMITTED_PATTERN, DEFAULT_VACATION_TEXT, DOLLAR_VAR, DayMask,
     FLAGGED_FLAG, FORMAT_VERSION, FORWARDED_BY_HEADER, ForwarderId, HEADER_VAR, IS_SPAM_PERCENT,
-    JUNK_FLAG, ManagedRule, ManagedScript, NOT_JUNK_FLAG, RULE_ENABLED, RULE_MATCH_ANY,
-    SENDERS_HEADER, ScriptVars, SenderListKind, UTC_ZONE, VOICEMAIL_CLASSES, VOICEMAIL_HEADER,
-    VacationResponse, is_custom_keyword, script_keyword,
+    JUNK_FLAG, KAGI_VACATION_HANDLE, ManagedRule, ManagedScript, NOT_JUNK_FLAG, RULE_ENABLED,
+    RULE_MATCH_ANY, SENDERS_HEADER, ScriptVars, SenderListKind, UTC_ZONE, VOICEMAIL_CLASSES,
+    VOICEMAIL_HEADER, VacationResponse, is_custom_keyword, script_keyword,
 };
 use crate::mailbox::{JUNK_ID, TRASH_ID};
 use encodify::base64::STANDARD;
@@ -116,6 +116,9 @@ pub(crate) const VACATION_MULTIPART: &str = concat!(
 );
 pub(crate) const VACATION_MASK_TEXT: u8 = 1;
 pub(crate) const VACATION_MASK_HTML: u8 = 2;
+// FORK: keep the exact-recipient guard distinguishable from the all-addresses opt-in.
+pub(crate) const VACATION_MASK_KAGI_ADDRESS: u8 = 4;
+pub(crate) const VACATION_MASK_KAGI_ALL: u8 = 8;
 const BASE64_LINE: usize = 76;
 pub(crate) const REPLY_HANDLE_PREFIX: &str = "rule";
 
@@ -154,6 +157,13 @@ impl Capabilities {
         let mut forwards = false;
         if let Some(vacation) = &script.vacation {
             caps |= Self::VACATION | Self::SPAM_SCORE;
+            if vacation
+                .kagi_address
+                .as_deref()
+                .is_some_and(|address| address != "*")
+            {
+                caps |= Self::ENVELOPE;
+            }
             if vacation.from_date.is_some() || vacation.to_date.is_some() {
                 caps |= Self::DATE | Self::RELATIONAL;
             }
@@ -395,6 +405,11 @@ impl VacationResponse {
         if self.html_body.is_some() {
             mask |= VACATION_MASK_HTML;
         }
+        mask |= match self.kagi_address.as_deref() {
+            Some("*") => VACATION_MASK_KAGI_ALL,
+            Some(_) => VACATION_MASK_KAGI_ADDRESS,
+            None => 0,
+        };
         let _ = write!(
             out,
             "set \"{HEADER_VAR}\" \"{FORMAT_VERSION} vacation {mask}\";\r\n"
@@ -417,6 +432,16 @@ impl VacationResponse {
         if vars.away {
             out.push_str(AWAY_START);
         }
+        if let Some(address) = self
+            .kagi_address
+            .as_deref()
+            .filter(|address| *address != "*")
+        {
+            out.push_str("if envelope :is \"to\" ");
+            write_quoted(out, address);
+            out.push_str(" {\r\n");
+            blocks += 1;
+        }
         write_spam_guard(out);
         blocks += 1;
 
@@ -430,6 +455,9 @@ impl VacationResponse {
             (None, None) => DEFAULT_VACATION_TEXT,
         };
         out.push_str("vacation ");
+        if self.kagi_address.is_some() {
+            let _ = write!(out, ":days 1 :handle \"{KAGI_VACATION_HANDLE}\" ");
+        }
         write_vacation_message(
             out,
             self.subject.as_deref(),

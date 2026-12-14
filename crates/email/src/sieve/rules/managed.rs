@@ -72,7 +72,7 @@ enum Activation {
     Unchanged,
     Activate { observed: Option<u32> },
     Deactivate,
-    Included(u32),
+    KeepActive(u32),
 }
 
 #[derive(Debug)]
@@ -92,10 +92,12 @@ pub trait ManagedSieveScript: Sync + Send {
         account_id: u32,
     ) -> impl Future<Output = trc::Result<ManagedScriptState>> + Send;
 
+    /// Return the effective response and the stored enable flag. An inactive Sieve
+    /// script can hide a stored enabled response until that script runs again.
     fn managed_vacation_read(
         &self,
         account_id: u32,
-    ) -> impl Future<Output = trc::Result<Option<VacationResponse>>> + Send;
+    ) -> impl Future<Output = trc::Result<Option<(VacationResponse, bool)>>> + Send;
 
     fn managed_script_activity(
         &self,
@@ -135,7 +137,10 @@ impl ManagedSieveScript for Server {
         };
         if activity.is_inactive()
             && let Some(vacation) = &mut script.vacation
+            && vacation.kagi_address.is_none()
         {
+            // Standard vacation responses follow the activation of the managed
+            // script. Scoped replies retain their stored intent across edits.
             vacation.is_enabled = false;
         }
         Ok(ManagedScriptState {
@@ -148,11 +153,12 @@ impl ManagedSieveScript for Server {
     async fn managed_vacation_read(
         &self,
         account_id: u32,
-    ) -> trc::Result<Option<VacationResponse>> {
+    ) -> trc::Result<Option<(VacationResponse, bool)>> {
         let Some(mut vacation) = read_stored(self, account_id).await?.0.vacation else {
             return Ok(None);
         };
-        if vacation.is_enabled
+        let stored_enabled = vacation.is_enabled;
+        if stored_enabled
             && self
                 .managed_script_activity(account_id)
                 .await?
@@ -160,7 +166,7 @@ impl ManagedSieveScript for Server {
         {
             vacation.is_enabled = false;
         }
-        Ok(Some(vacation))
+        Ok(Some((vacation, stored_enabled)))
     }
 
     async fn managed_script_activity(&self, account_id: u32) -> trc::Result<ManagedActivity> {
@@ -240,12 +246,14 @@ impl ManagedSieveScript for Server {
             .then(|| ForwarderId::new(self.core.oauth.oauth_key.as_bytes(), account_id));
         let text = script.emit(forwarder, account.addresses(), account_zone);
         let text_hash = BlobHash::generate(text.as_bytes());
-        let activation = match (script.runs_anything(), activity) {
-            (_, ManagedActivity::IncludedBy(document_id)) => Activation::Included(document_id),
-            (true, ManagedActivity::Inactive { active }) => {
+        let scoped = script.has_scoped_vacation();
+        let activation = match activity {
+            ManagedActivity::IncludedBy(document_id) => Activation::KeepActive(document_id),
+            ManagedActivity::Active if scoped => Activation::KeepActive(MANAGED_SCRIPT_ID),
+            ManagedActivity::Inactive { active } if !scoped && script.runs_anything() => {
                 Activation::Activate { observed: active }
             }
-            (false, ManagedActivity::Active) => Activation::Deactivate,
+            ManagedActivity::Active if !script.runs_anything() => Activation::Deactivate,
             _ => Activation::Unchanged,
         };
         if let Stored::Decoded {
@@ -253,7 +261,10 @@ impl ManagedSieveScript for Server {
             ..
         } = &stored
             && *source == text_hash
-            && matches!(activation, Activation::Unchanged | Activation::Included(_))
+            && matches!(
+                activation,
+                Activation::Unchanged | Activation::KeepActive(_)
+            )
         {
             return Ok(Ok(None));
         }
@@ -357,7 +368,7 @@ impl ManagedSieveScript for Server {
                     .clear_if_equals(PrincipalField::ActiveScriptId, MANAGED_SCRIPT_ID);
                 true
             }
-            Activation::Included(document_id) => {
+            Activation::KeepActive(document_id) => {
                 batch
                     .with_collection(Collection::Principal)
                     .with_document(0)
@@ -422,10 +433,23 @@ impl ManagedScriptState {
         self.activity.is_active()
     }
 
-    pub fn keep_activation(&mut self) {
-        if let ManagedActivity::Inactive { .. } = self.activity {
-            self.activity = ManagedActivity::Unknown;
+    /// Apply a vacation edit. An explicit enable for a scoped reply requires
+    /// that the selected script already runs managed.
+    pub fn set_vacation(
+        &mut self,
+        vacation: VacationResponse,
+        enable_requested: bool,
+    ) -> Result<(), SaveError> {
+        if enable_requested && vacation.kagi_address.is_some() && !self.is_active() {
+            return Err(SaveError::Conflict);
         }
+        self.script.set_vacation(vacation);
+        Ok(())
+    }
+
+    /// Save an explicit disable without altering the selected Sieve script.
+    pub fn keep_activation(&mut self) {
+        self.activity = ManagedActivity::Unknown;
     }
 }
 

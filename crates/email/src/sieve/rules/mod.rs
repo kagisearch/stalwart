@@ -33,6 +33,7 @@ pub mod managed;
 
 pub const MANAGED_SCRIPT_NAME: &str = "managed";
 pub const MANAGED_SCRIPT_ID: u32 = 0;
+pub(crate) const KAGI_VACATION_HANDLE: &str = "kagi-autoresponder";
 pub const SENDER_AUTHENTICATED_ENV: &str = "vnd.stalwart.sender-authenticated";
 pub const NOT_JUNK_FLAG: &str = "$notjunk";
 pub const FLAGGED_FLAG: &str = "\\Flagged";
@@ -171,6 +172,8 @@ pub struct VacationResponse {
     pub subject: Option<String>,
     pub text_body: Option<String>,
     pub html_body: Option<String>,
+    // FORK: exact envelope recipient, or "*" for all of the account’s addresses.
+    pub kagi_address: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -206,6 +209,12 @@ pub fn is_managed_script(name: &str) -> bool {
 }
 
 impl ManagedScript {
+    pub fn has_scoped_vacation(&self) -> bool {
+        self.vacation
+            .as_ref()
+            .is_some_and(|vacation| vacation.kagi_address.is_some())
+    }
+
     pub fn runs_anything(&self) -> bool {
         self.rules.iter().any(|rule| rule.rule.is_enabled)
             || !self.blocked_senders.is_empty()

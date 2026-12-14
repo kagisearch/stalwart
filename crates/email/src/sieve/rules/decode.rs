@@ -6,17 +6,18 @@
 
 use super::{
     AUTO_SUBMITTED_HEADER, AUTO_SUBMITTED_PATTERN, DayMask, FLAGGED_FLAG, FORMAT_VERSION,
-    FORWARDED_BY_HEADER, IS_SPAM_PERCENT, JUNK_FLAG, MINUTES_PER_DAY, ManagedRule, ManagedScript,
-    NOT_JUNK_FLAG, RULE_ENABLED, RULE_MATCH_ANY, RuleError, SENDER_AUTHENTICATED_ENV,
-    SENDERS_HEADER, SenderListKind, VOICEMAIL_CLASSES, VOICEMAIL_HEADER, VacationResponse,
-    api_keyword,
+    FORWARDED_BY_HEADER, IS_SPAM_PERCENT, JUNK_FLAG, KAGI_VACATION_HANDLE, MINUTES_PER_DAY,
+    ManagedRule, ManagedScript, NOT_JUNK_FLAG, RULE_ENABLED, RULE_MATCH_ANY, RuleError,
+    SENDER_AUTHENTICATED_ENV, SENDERS_HEADER, SenderListKind, VOICEMAIL_CLASSES, VOICEMAIL_HEADER,
+    VacationResponse, api_keyword,
     emit::{
         ANY_KEYWORD_PATTERN, AUTO_FORWARDED_HEADER, AUTO_FORWARDED_VALUE, AWAY_UNSET, AWAY_VALUE,
         CALENDAR_CONTENT_TYPE, ENCRYPTED, IMPORTANCE_HEADER, KEYWORDS_HEADER, MEETING_CANCELLATION,
         MEETING_REQUEST, MEETING_RESPONSE, MESSAGE_FLAG_HEADER, NON_DELIVERY_REPORT,
         PRIORITY_HEADER, PRIVATE_EVENT_CLASSES, READ_RECEIPT, REPLY_HANDLE_PREFIX, SIGNED,
-        VACATION_END, VACATION_HTML_PART, VACATION_MASK_HTML, VACATION_MASK_TEXT,
-        VACATION_MULTIPART, VACATION_SEPARATOR, VACATION_TEXT_PART,
+        VACATION_END, VACATION_HTML_PART, VACATION_MASK_HTML, VACATION_MASK_KAGI_ADDRESS,
+        VACATION_MASK_KAGI_ALL, VACATION_MASK_TEXT, VACATION_MULTIPART, VACATION_SEPARATOR,
+        VACATION_TEXT_PART,
     },
     is_custom_keyword, sensitivity_level,
 };
@@ -638,8 +639,14 @@ impl<'s> Decoder<'s> {
     }
 
     fn vacation(&mut self, mask: u8) -> Result<VacationResponse, DecodeError> {
+        let kagi_address_required = mask & VACATION_MASK_KAGI_ADDRESS != 0;
+        let kagi_all = mask & VACATION_MASK_KAGI_ALL != 0;
+        if kagi_address_required && kagi_all {
+            return Err(self.error("invalid vacation address scope"));
+        }
         let mut vacation = VacationResponse {
             is_enabled: true,
+            kagi_address: kagi_all.then(|| "*".to_string()),
             ..Default::default()
         };
         let mut stage = 0;
@@ -653,12 +660,12 @@ impl<'s> Decoder<'s> {
             } = op
                 && Some(var) == self.away_var
                 && !is_away_set
-                && stage < 4
+                && stage < 5
                 && self.text(value)? == AWAY_VALUE
             {
                 is_away_set = true;
                 op = self.next()?;
-                if !matches!(op, Op::TestSpamTest { .. }) {
+                if !matches!(op, Op::TestSpamTest { .. } | Op::TestEnvelope { .. }) {
                     return Err(self.error("invalid away flag"));
                 }
             }
@@ -690,19 +697,55 @@ impl<'s> Decoder<'s> {
                         _ => return Err(self.error("invalid vacation date")),
                     }
                 }
+                Op::TestEnvelope {
+                    envelopes,
+                    keys,
+                    address_part: AddressPart::All,
+                    matcher,
+                } if kagi_address_required
+                    && stage < 4
+                    && is_away_set == self.away_var.is_some()
+                    && !matcher.is_not
+                    && matcher.match_type == MatchType::Is
+                    && matcher.comparator() == Comparator::AsciiCaseMap
+                    && matches!(single(envelopes), Some(Value::Envelope(Envelope::To))) =>
+                {
+                    let key = single(keys)
+                        .map(|key| self.text(key))
+                        .transpose()?
+                        .ok_or_else(|| self.error("invalid vacation address"))?;
+                    vacation.kagi_address = Some(
+                        utils::sanitize_envelope_address(&key)
+                            .filter(|address| address == key.as_ref())
+                            .ok_or_else(|| self.error("invalid vacation address"))?,
+                    );
+                    (4, None)
+                }
                 Op::TestSpamTest { .. }
-                    if stage < 4
+                    if stage < 5
+                        && (!kagi_address_required || vacation.kagi_address.is_some())
                         && is_away_set == self.away_var.is_some()
                         && self.is_spam_guard(&op)? =>
                 {
-                    (4, None)
+                    (5, None)
                 }
                 Op::TestVacation {
                     addresses,
-                    period: Period::Default,
-                    handle: Value::None,
+                    period,
+                    handle,
                     ..
-                } if stage == 4 && addresses.is_empty() => break,
+                } if stage == 5 && addresses.is_empty() => {
+                    let valid = if vacation.kagi_address.is_some() {
+                        matches!(period, Period::Days(1))
+                            && self.text(handle)? == KAGI_VACATION_HANDLE
+                    } else {
+                        matches!(period, Period::Default) && matches!(handle, Value::None)
+                    };
+                    if !valid {
+                        return Err(self.error("invalid vacation repeat interval or handle"));
+                    }
+                    break;
+                }
                 _ => return Err(self.error("unexpected vacation test")),
             };
             if !matches!(self.next()?, Op::Jz(_)) {
