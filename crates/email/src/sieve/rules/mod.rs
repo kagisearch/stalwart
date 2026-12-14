@@ -215,11 +215,14 @@ impl ManagedScript {
             .is_some_and(|vacation| vacation.kagi_address.is_some())
     }
 
-    pub fn runs_anything(&self) -> bool {
+    pub fn has_enabled_rules(&self) -> bool {
         self.rules.iter().any(|rule| rule.rule.is_enabled)
             || !self.blocked_senders.is_empty()
             || !self.safe_senders.is_empty()
-            || self.vacation.as_ref().is_some_and(|v| v.is_enabled)
+    }
+
+    pub fn runs_anything(&self) -> bool {
+        self.has_enabled_rules() || self.vacation.as_ref().is_some_and(|v| v.is_enabled)
     }
 
     pub fn uses_account_zone(&self) -> bool {

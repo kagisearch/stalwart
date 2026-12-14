@@ -104,10 +104,11 @@ pub(crate) async fn read_vacation(
     account_id: u32,
     read: ReplyRead,
 ) -> trc::Result<Option<VacationView>> {
-    let Some((vacation, _)) = server
-        .managed_vacation_read(account_id)
+    let Some(vacation) = server
+        .managed_vacation_read(account_id, false)
         .await
         .caused_by(trc::location!())?
+        .vacation
     else {
         return Ok(None);
     };
