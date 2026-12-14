@@ -711,12 +711,18 @@ impl SieveScriptIngest for Server {
         let account_info = self.account(account_id).await.caused_by(trc::location!())?;
         let mail_from = account_info.name();
         let original_to = envelope_to.envelope_to();
-        let is_base_address = original_to.eq_ignore_ascii_case(mail_from)
-            || self
-                .account_id_from_email(original_to, true)
+        // FORK: whether the message was delivered for one of the account's
+        // own addresses, rather than for a mailing list it is a member of or
+        // another address that is not the account's
+        let is_own_address = super::sender::is_own_address(
+            original_to,
+            mail_from,
+            self.account_id_from_email(original_to, true)
                 .await
-                .caused_by(trc::location!())?
-                != Some(account_id);
+                .caused_by(trc::location!())?,
+            account_id,
+        );
+        let is_base_address = original_to.eq_ignore_ascii_case(mail_from) || !is_own_address;
         let reply_from = if is_base_address {
             mail_from
         } else {
@@ -1002,6 +1008,13 @@ impl SieveScriptIngest for Server {
             }
         }
 
+        // FORK: a reply to a message delivered for an address that is not the
+        // account's own could only come from the base address, which the
+        // sender did not write to
+        if !is_own_address {
+            super::sender::drop_replies(&mut generated, &mut seen_ids, vacation_id, session_id);
+        }
+
         let may_send = access_token.has_permission(Permission::EmailSend);
         if !may_send && !generated.is_empty() {
             trc::event!(
@@ -1028,8 +1041,14 @@ impl SieveScriptIngest for Server {
         }
 
         let reject_mdn = match &rejection {
+            // FORK: and a rejection notice only for one of the account's own
+            // addresses, for the same reason
             Some(Rejection::Mdn(reason))
-                if may_send && !message.root_part().is_content_type("multipart", "report") =>
+                if super::sender::sends_rejection_notice(
+                    may_send,
+                    is_own_address,
+                    message.root_part().is_content_type("multipart", "report"),
+                ) =>
             {
                 let mdn = Mdn {
                     subject: Some(match message.subject() {
