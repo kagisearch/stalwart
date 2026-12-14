@@ -47,6 +47,7 @@ pub async fn send_delivery_hook_request(
                     modifications: Vec::new(),
                     skip_inbox: false,
                     replace_mailboxes: false,
+                    screened: false,
                     flags: Vec::new(),
                     preview_text: None,
                 })

@@ -736,8 +736,10 @@ impl<'s> Decoder<'s> {
                     ..
                 } if stage == 5 && addresses.is_empty() => {
                     let valid = if vacation.kagi_address.is_some() {
+                        let handle = self.text(handle)?;
+                        vacation.skip_screened = handle == super::KAGI_SKIP_SCREENED_HANDLE;
                         matches!(period, Period::Days(1))
-                            && self.text(handle)? == KAGI_VACATION_HANDLE
+                            && (handle == KAGI_VACATION_HANDLE || vacation.skip_screened)
                     } else {
                         matches!(period, Period::Default) && matches!(handle, Value::None)
                     };

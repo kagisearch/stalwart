@@ -120,6 +120,12 @@ pub struct SeenId {
 const SEEN_ID_DOCUMENT_ID: u32 = 0;
 const SEEN_ID_HASH_OFFSET: usize = U32_LEN + 3;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum VacationAudience {
+    All,
+    SkipScreened,
+}
+
 impl SeenIdHash {
     pub fn new(script_hash: u32, id: &str) -> Self {
         let mut hasher = blake3::Hasher::new();
@@ -130,20 +136,35 @@ impl SeenIdHash {
     /// The reserved managed script can use a stable, account-scoped key for
     /// Kagi vacation replies so editing either script preserves suppression.
     pub fn for_script(script_hash: u32, id: &str, from_managed_script: bool) -> Self {
-        if Self::is_scoped_vacation(id, from_managed_script) {
-            Self::with_hasher(
-                blake3::Hasher::new_derive_key(
-                    "kagisearch/stalwart Kagi Mail automatic replies v1",
-                ),
-                id,
-            )
-        } else {
-            Self::new(script_hash, id)
-        }
+        Self::for_script_with_audience(script_hash, id, from_managed_script).0
     }
 
-    fn is_scoped_vacation(id: &str, from_managed_script: bool) -> bool {
-        from_managed_script && id.starts_with("_v") && id.ends_with(rules::KAGI_VACATION_HANDLE)
+    fn for_script_with_audience(
+        script_hash: u32,
+        id: &str,
+        managed: bool,
+    ) -> (Self, Option<VacationAudience>) {
+        let standard = || (Self::new(script_hash, id), None);
+        if !managed || !id.starts_with("_v") {
+            return standard();
+        }
+        // Both audiences use the original per-sender key, so changing
+        // the preference cannot restart a sender's 24-hour interval.
+        let (prefix, audience) = if let Some(prefix) = id.strip_suffix(rules::KAGI_VACATION_HANDLE)
+        {
+            (prefix, VacationAudience::All)
+        } else if let Some(prefix) = id.strip_suffix(rules::KAGI_SKIP_SCREENED_HANDLE) {
+            (prefix, VacationAudience::SkipScreened)
+        } else {
+            return standard();
+        };
+        let mut hasher =
+            blake3::Hasher::new_derive_key("kagisearch/stalwart Kagi Mail automatic replies v1");
+        hasher.update(prefix.as_bytes());
+        (
+            Self::with_hasher(hasher, rules::KAGI_VACATION_HANDLE),
+            Some(audience),
+        )
     }
 
     fn with_hasher(mut hasher: blake3::Hasher, id: &str) -> Self {

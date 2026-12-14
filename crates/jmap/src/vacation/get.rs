@@ -126,6 +126,12 @@ impl VacationResponseGet for Server {
                             vacation.and_then(|v| v.html_body.clone()),
                         );
                     }
+                    VacationResponseProperty::KagiReplyToScreened => {
+                        result.insert_unchecked(
+                            VacationResponseProperty::KagiReplyToScreened,
+                            vacation.is_none_or(|v| !v.skip_screened),
+                        );
+                    }
                     VacationResponseProperty::KagiAddress => {
                         result.insert_unchecked(
                             VacationResponseProperty::KagiAddress,

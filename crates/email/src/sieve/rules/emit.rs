@@ -456,7 +456,12 @@ impl VacationResponse {
         };
         out.push_str("vacation ");
         if self.kagi_address.is_some() {
-            let _ = write!(out, ":days 1 :handle \"{KAGI_VACATION_HANDLE}\" ");
+            let handle = if self.skip_screened {
+                super::KAGI_SKIP_SCREENED_HANDLE
+            } else {
+                KAGI_VACATION_HANDLE
+            };
+            let _ = write!(out, ":days 1 :handle \"{handle}\" ");
         }
         write_vacation_message(
             out,

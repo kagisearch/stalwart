@@ -154,6 +154,12 @@ impl VacationResponseSet for Server {
                     };
                     vacation.kagi_address = Some(address);
                 }
+                (
+                    Key::Property(VacationResponseProperty::KagiReplyToScreened),
+                    Value::Bool(value),
+                ) => {
+                    vacation.skip_screened = !value;
+                }
                 (Key::Property(VacationResponseProperty::KagiDisable), Value::Bool(value)) => {
                     kagi_disable = value;
                 }
@@ -195,6 +201,15 @@ impl VacationResponseSet for Server {
             }
         }
 
+        if vacation.skip_screened && vacation.kagi_address.is_none() {
+            return Ok(set_error(
+                response,
+                create_id,
+                SetError::invalid_properties()
+                    .with_property(VacationResponseProperty::KagiReplyToScreened)
+                    .with_description("Screening requires a Kagi automatic reply address."),
+            ));
+        }
         if kagi_disable && enabled != Some(false) {
             return Ok(set_error(
                 response,

@@ -204,7 +204,7 @@ impl DeliveryHookIngest for Server {
             modified = Some(replaced);
         }
 
-        match modified {
+        let mut ingested = match modified {
             Some(raw_message) => match MessageParser::new().parse(&raw_message) {
                 Some(message) => {
                     // The stored blob holds the message as received, so ingest
@@ -238,7 +238,9 @@ impl DeliveryHookIngest for Server {
                 params.message = Some(message);
                 self.email_ingest(params).await
             }
-        }
+        }?;
+        ingested.screened = hooks.screened;
+        Ok(ingested)
     }
 }
 
@@ -341,6 +343,7 @@ struct DeliveryHookResult {
     /// When set, `mailbox_ids` holds only the targets of the hooks that asked
     /// for replacement.
     replace_mailboxes: bool,
+    screened: bool,
     modifications: Vec<ModificationOut>,
     preview_text: Option<String>,
     /// Discard the message without returning an error
@@ -476,6 +479,7 @@ async fn try_delivery_hook(
     let mut replace_mailbox_ids = Vec::new();
     let mut flags = HashSet::new();
     let mut skip_inbox = false;
+    let mut screened = false;
     let mut modifications_out: Vec<ModificationOut> = Vec::new();
     let mut preview_text: Option<String> = None;
     let mut should_tempfail = false;
@@ -490,6 +494,7 @@ async fn try_delivery_hook(
     for (hook, result, elapsed) in hook_results {
         match result {
             Ok(response) => {
+                screened |= response.screened;
                 if response.skip_inbox {
                     skip_inbox = true;
                 }
@@ -705,6 +710,7 @@ async fn try_delivery_hook(
             .mailbox_by_role(&SpecialUse::Archive)
             .map(|m| m.document_id),
         replace_mailboxes,
+        screened,
         modifications: modifications_out,
         preview_text,
         discarded: false,
@@ -906,7 +912,10 @@ fn apply_replace_header_modifications(
     }
 
     // Rebuild message
-    let estimated_size = headers.iter().map(|(n, v)| n.len() + v.len() + 4).sum::<usize>()
+    let estimated_size = headers
+        .iter()
+        .map(|(n, v)| n.len() + v.len() + 4)
+        .sum::<usize>()
         + body_section.len()
         + 4;
     let mut new_message = Vec::with_capacity(estimated_size);
@@ -1130,7 +1139,11 @@ mod tests {
     fn test_replace_by_index_second_occurrence() {
         let base = b"Received: from server1\r\nReceived: from server2\r\nReceived: from server3\r\n\r\nBody";
         let modified = apply_replace_header_modifications(
-            &[(2, "Received".to_string(), "from modified-server2".to_string())],
+            &[(
+                2,
+                "Received".to_string(),
+                "from modified-server2".to_string(),
+            )],
             base,
             12345,
         )

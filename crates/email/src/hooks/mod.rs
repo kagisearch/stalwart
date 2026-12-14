@@ -135,6 +135,10 @@ pub struct Response {
     /// as additive rather than replacing the filing with nothing.
     #[serde(default)]
     pub replace_mailboxes: bool,
+    /// The hook held the message for sender approval. Never infer this
+    /// from a sender-controlled header or a user-created mailbox name.
+    #[serde(default)]
+    pub screened: bool,
     #[serde(default)]
     pub flags: Vec<String>,
     #[serde(default)]

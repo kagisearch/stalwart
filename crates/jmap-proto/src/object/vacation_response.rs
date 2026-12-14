@@ -27,6 +27,7 @@ pub enum VacationResponseProperty {
     HtmlBody,
     // FORK: automatic replies configured by Kagi Mail.
     KagiAddress,
+    KagiReplyToScreened,
     KagiEnabled,
     KagiInactiveRules,
     KagiDisable,
@@ -52,6 +53,7 @@ impl Property for VacationResponseProperty {
             VacationResponseProperty::IsEnabled => "isEnabled",
             VacationResponseProperty::ToDate => "toDate",
             VacationResponseProperty::Subject => "subject",
+            VacationResponseProperty::KagiReplyToScreened => "x:kagiReplyToScreened",
             VacationResponseProperty::KagiAddress => "x:kagiAddress",
             VacationResponseProperty::KagiEnabled => "x:kagiEnabled",
             VacationResponseProperty::KagiInactiveRules => "x:kagiInactiveRules",
@@ -117,6 +119,7 @@ impl VacationResponseProperty {
             b"textBody" => Some(VacationResponseProperty::TextBody),
             b"htmlBody" => Some(VacationResponseProperty::HtmlBody),
             b"subject" => Some(VacationResponseProperty::Subject),
+            b"x:kagiReplyToScreened" => Some(VacationResponseProperty::KagiReplyToScreened),
             b"x:kagiAddress" => Some(VacationResponseProperty::KagiAddress),
             b"x:kagiEnabled" => Some(VacationResponseProperty::KagiEnabled),
             b"x:kagiInactiveRules" => Some(VacationResponseProperty::KagiInactiveRules),
