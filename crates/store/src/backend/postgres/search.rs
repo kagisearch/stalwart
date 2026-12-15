@@ -19,7 +19,7 @@ use futures::{TryStreamExt, pin_mut};
 use nlp::language::Language;
 use roaring::RoaringBitmap;
 use serde::{Serialize, Serializer, ser::SerializeMap};
-use std::{cmp::Ordering, fmt::Write};
+use std::{borrow::Cow, cmp::Ordering, fmt::Write};
 use tokio_postgres::{
     RowStream,
     types::{FromSql, IsNull, Json, ToSql, Type, WrongType},
@@ -810,8 +810,20 @@ struct JsonPair<'x> {
 impl Serialize for JsonPair<'_> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         let mut map = serializer.serialize_map(Some(1))?;
-        map.serialize_entry(self.key, self.value)?;
+        map.serialize_entry(&*without_nul(self.key), &*without_nul(self.value))?;
         map.end()
+    }
+}
+
+// Postgres text and jsonb cannot hold a NUL, so a filter value carrying one
+// fails the whole query. Indexed text has its control characters dropped (see
+// `sanitize_text`), so dropping the NUL from the filter value matches what was
+// indexed.
+fn without_nul(value: &str) -> Cow<'_, str> {
+    if value.contains('\0') {
+        Cow::Owned(value.replace('\0', ""))
+    } else {
+        Cow::Borrowed(value)
     }
 }
 
@@ -834,7 +846,7 @@ impl ToSql for FilterParam<'_> {
         out: &mut bytes::BytesMut,
     ) -> Result<IsNull, Box<dyn std::error::Error + Sync + Send>> {
         match self {
-            FilterParam::Text(value) => value.to_sql(ty, out),
+            FilterParam::Text(value) => (&*without_nul(value)).to_sql(ty, out),
             FilterParam::Integer(value, _) => match *ty {
                 Type::INT4 => i32::try_from(*value)?.to_sql(ty, out),
                 _ => i64::try_from(*value)?.to_sql(ty, out),
@@ -854,7 +866,7 @@ impl ToSql for FilterParam<'_> {
         out: &mut bytes::BytesMut,
     ) -> Result<IsNull, Box<dyn std::error::Error + Sync + Send>> {
         match self {
-            FilterParam::Text(value) => value.to_sql_checked(ty, out),
+            FilterParam::Text(value) => (&*without_nul(value)).to_sql_checked(ty, out),
             FilterParam::Integer(value, _) => match *ty {
                 Type::INT4 => i32::try_from(*value)?.to_sql_checked(ty, out),
                 _ => i64::try_from(*value)?.to_sql_checked(ty, out),
