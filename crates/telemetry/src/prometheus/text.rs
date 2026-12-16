@@ -34,9 +34,8 @@ impl FamilyType {
 pub fn write_prometheus(out: &mut Vec<u8>, format: PromFormat, is_enterprise: bool) {
     let om = format.is_open_metrics();
 
-    for counter in Collector::collect_counters(is_enterprise) {
-        let event = counter.id();
-        let name = event.prom_metric_name();
+    for counter in crate::metrics::counters(is_enterprise) {
+        let name = counter.prom_name;
         if name.is_empty() {
             continue;
         }
@@ -51,11 +50,11 @@ pub fn write_prometheus(out: &mut Vec<u8>, format: PromFormat, is_enterprise: bo
             family,
             FamilyType::Counter,
             "",
-            event.description(),
+            counter.description,
         );
         out.extend_from_slice(name.as_bytes());
         out.push(b' ');
-        write_u64(out, counter.value());
+        write_u64(out, counter.value);
         out.push(b'\n');
     }
 
