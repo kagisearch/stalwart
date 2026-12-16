@@ -20,6 +20,7 @@ use common::ipc::{BroadcastEvent, QueueEvent, QueueRefresh, QueuedEvent, QueuedE
 use common::network::RcptResolution;
 use common::{KV_LOCK_QUEUE_MESSAGE, Server, expr::Bump};
 use compact_str::{CompactString, ToCompactString};
+use email::sieve::ingest::VacationClaim;
 use mail_auth::{AuthenticatedMessage, dkim2::Dkim2Output};
 use registry::schema::prelude::{ObjectType, Property};
 use registry::schema::structs::SpamTrainingSample;
@@ -419,6 +420,7 @@ pub(crate) struct QueueParams<'x, 'y> {
     pub encrypted_recipients: Vec<u64>,
     pub dkim2_signed: bool,
     pub quotas: Vec<QuotaReservation>,
+    vacation_claim: Option<VacationClaim>,
     pub original_raw_message: Option<&'x [u8]>,
     pub original_authenticated_message: Option<&'x AuthenticatedMessage<'x>>,
     pub dkim2_verified: Option<&'x Dkim2Output<'x>>,
@@ -477,6 +479,7 @@ impl MessageWrapper {
             train_spam,
             mut metadata,
             quotas,
+            vacation_claim,
             ..
         } = params;
         let event = self.message.queued_event();
@@ -575,6 +578,16 @@ impl MessageWrapper {
 
         // Write message to queue
         let mut batch = BatchBuilder::new();
+
+        // The temporary blob reservation above may outlive a failed write.
+        // Keep the cooldown in this single commit with the queue entry,
+        // events, permanent blob links and quota counters.
+        let managed_reply = vacation_claim.is_some();
+        if let Some(claim) = vacation_claim {
+            claim.reserve(&mut batch);
+            // Temporary blob links use the queue's default account context.
+            batch.with_account_id(u32::MAX);
+        }
 
         // Reserve quotas
         let queued_bytes = self.message.queued_bytes();
@@ -715,6 +728,13 @@ impl MessageWrapper {
             );
 
         if let Err(err) = server.store().write_batch(&mut batch).await {
+            if managed_reply
+                && err.matches(EventType::MessageIngest(trc::MessageIngestEvent::Duplicate))
+            {
+                // Idempotent success: an existing cooldown covers this reply.
+                // This batch was aborted, so do not publish its events.
+                return QueueOutcome::Queued;
+            }
             if err.matches(EventType::Limit(LimitEvent::Quota)) {
                 trc::event!(
                     Queue(trc::QueueEvent::QuotaExceeded),
@@ -1314,6 +1334,7 @@ impl<'x, 'y> QueueParams<'x, 'y> {
             encrypted_recipients: Vec::new(),
             dkim2_signed: false,
             quotas: Vec::new(),
+            vacation_claim: None,
         }
     }
 
@@ -1370,6 +1391,11 @@ impl<'x, 'y> QueueParams<'x, 'y> {
 
     pub fn with_raw_headers_opt(mut self, raw_headers: Option<&'x [u8]>) -> Self {
         self.raw_headers = raw_headers;
+        self
+    }
+
+    pub fn with_vacation_claim(mut self, claim: Option<VacationClaim>) -> Self {
+        self.vacation_claim = claim;
         self
     }
 
