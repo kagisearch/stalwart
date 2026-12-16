@@ -18,6 +18,14 @@ use crate::*;
 pub(crate) static METRIC_INTERESTS: GlobalInterests = GlobalInterests::new();
 
 static EVENT_COUNTERS: AtomicU64Array<TOTAL_EVENT_COUNT> = AtomicU64Array::new();
+// FORK: keep this independent of generated event IDs and trace sampling.
+pub static AUTOMATIC_REPLY_QUEUE_FAILURES: atomics::counter::AtomicCounter =
+    atomics::counter::AtomicCounter::new(
+        "stalwart.automatic_reply.queue_failures",
+        "Managed automatic replies that failed to enter the outgoing queue",
+        "{event}",
+    );
+
 static CONNECTION_METRICS: [ConnectionMetrics; TOTAL_CONN_TYPES] = init_conn_metrics();
 
 static MESSAGE_INGESTION_TIME: AtomicHistogram<12> =

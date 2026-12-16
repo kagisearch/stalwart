@@ -45,19 +45,18 @@ pub fn encode_metrics(
     start_unix_nano: u64,
     now_unix_nano: u64,
 ) {
-    for counter in Collector::collect_counters(is_enterprise) {
-        let event = counter.id();
-        let name = event.otel_metric_name();
+    for counter in crate::metrics::counters(is_enterprise) {
+        let name = counter.otel_name;
         if name.is_empty() {
             continue;
         }
         let w = request.writer();
-        let metric = begin_metric(w, name, event.description(), COUNTER_UNIT);
+        let metric = begin_metric(w, name, counter.description, COUNTER_UNIT);
         let sum = w.begin(METRIC_SUM, LenHint::Small);
         let point = w.begin(DATA_POINTS, LenHint::Small);
         w.fixed64(POINT_START_TIME, start_unix_nano);
         w.fixed64(POINT_TIME, now_unix_nano);
-        w.sfixed64_always(NUMBER_AS_INT, saturating_i64(counter.value()));
+        w.sfixed64_always(NUMBER_AS_INT, saturating_i64(counter.value));
         w.end(point);
         w.uint64(AGGREGATION_TEMPORALITY, TEMPORALITY_CUMULATIVE);
         w.bool_always(SUM_IS_MONOTONIC, true);

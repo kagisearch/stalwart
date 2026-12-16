@@ -17,6 +17,32 @@ pub enum MetricScale {
     MillisToSeconds,
 }
 
+// FORK: both exporters include the managed reply counter, even at zero so
+// the first failure is visible as an increase.
+pub(crate) struct CounterSnapshot {
+    pub otel_name: &'static str,
+    pub prom_name: &'static str,
+    pub description: &'static str,
+    pub value: u64,
+}
+
+pub(crate) fn counters(is_enterprise: bool) -> impl Iterator<Item = CounterSnapshot> {
+    let failures = &trc::ipc::metrics::AUTOMATIC_REPLY_QUEUE_FAILURES;
+    trc::Collector::collect_counters(is_enterprise)
+        .map(|counter| CounterSnapshot {
+            otel_name: counter.id().otel_metric_name(),
+            prom_name: counter.id().prom_metric_name(),
+            description: counter.id().description(),
+            value: counter.value(),
+        })
+        .chain(std::iter::once(CounterSnapshot {
+            otel_name: failures.id(),
+            prom_name: "stalwart_automatic_reply_queue_failures_total",
+            description: failures.description(),
+            value: failures.get(),
+        }))
+}
+
 pub struct HistogramSnapshot {
     pub buckets: [u64; HISTOGRAM_BUCKETS],
     pub bounds: [u64; HISTOGRAM_BOUNDS],
