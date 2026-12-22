@@ -181,6 +181,9 @@ impl Server {
             .await?
         {
             match address_type {
+                EmailCache::DisabledAccountAddress(_) => {
+                    return Ok(RcptResolution::UnknownRecipient);
+                }
                 EmailCache::Account(id) if directory.is_none() => {
                     if self.try_account(id).await?.is_some() {
                         return if local_part.as_ref() == local_part_orig {
@@ -561,5 +564,130 @@ pub struct AddressResolver<'x>(pub &'x str);
 impl ResolveVariable for AddressResolver<'_> {
     fn resolve_variable<'a>(&'a self, _: ExpressionVariable, _: &'a Bump) -> Variable<'a> {
         Variable::from(self.0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        BuildServer, Caches, Core, Data, Inner, cache::invalidate::CacheInvalidationBuilder,
+        config::storage::Storage, manager::boot::build_ipc,
+    };
+    use registry::{
+        schema::{
+            prelude::{Object, ObjectType},
+            structs::{Account, Domain, EmailAlias, SubAddressing, UserAccount},
+        },
+        types::id::ObjectId,
+    };
+    use store::{
+        RegistryStore,
+        registry::{
+            bootstrap::Bootstrap,
+            write::{RegistryWrite, RegistryWriteResult},
+        },
+    };
+
+    #[tokio::test]
+    async fn disabled_alias_bypasses_catch_all() {
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+        // An empty configuration path selects the in-memory bootstrap store.
+        let registry = RegistryStore::init(Default::default(), false)
+            .await
+            .unwrap();
+        let mut bp = Bootstrap::new_uninitialized(registry.clone());
+        let storage = Storage::parse(&mut bp).await;
+        let core = Core::parse(&mut bp, storage).await;
+        let (cache, _swap) = Caches::parse(&mut bp, &core.storage).await;
+        let server = Arc::new(Inner {
+            shared_core: core.into_shared(),
+            data: Data::parse(&mut bp).await,
+            ipc: build_ipc(false).0,
+            cache,
+        })
+        .build_server();
+
+        let domain_id = Id::new(1);
+        let account_id = Id::new(2);
+        let domain = Object::from(Domain {
+            name: "example.org".into(),
+            catch_all_address: Some("inbox@example.org".into()),
+            sub_addressing: SubAddressing::Enabled,
+            ..Default::default()
+        });
+        let mut user = UserAccount {
+            name: "inbox".into(),
+            domain_id,
+            ..Default::default()
+        };
+        let account = Object::from(Account::User(user.clone()));
+        for (id, object) in [(domain_id, &domain), (account_id, &account)] {
+            assert_eq!(
+                registry
+                    .write(RegistryWrite::insert_with_id(id, object))
+                    .await
+                    .unwrap(),
+                RegistryWriteResult::Success(id)
+            );
+        }
+
+        // Prime the negative cache before reserving the alias.
+        let alias = "alias@example.org";
+        assert_eq!(
+            server.rcpt_resolve(alias, true, 0).await.unwrap(),
+            RcptResolution::Rewrite("inbox@example.org".into())
+        );
+        assert_eq!(
+            server.account_id_from_email(alias, true).await.unwrap(),
+            Some(account_id.document_id())
+        );
+
+        for enable in [false, true, false] {
+            let old = registry
+                .get(ObjectId::new(ObjectType::Account, account_id))
+                .await
+                .unwrap()
+                .unwrap();
+            user.aliases = vec![EmailAlias {
+                name: "alias".into(),
+                domain_id,
+                enable,
+                ..Default::default()
+            }]
+            .into();
+            let new = Object::from(Account::User(user.clone()));
+            assert_eq!(
+                registry
+                    .write(RegistryWrite::update(account_id, &new, &old))
+                    .await
+                    .unwrap(),
+                RegistryWriteResult::Success(account_id)
+            );
+            let mut changes = CacheInvalidationBuilder::default();
+            changes.process_update(account_id, &old, &new);
+            server.invalidate_caches(changes).await.unwrap();
+
+            for (address, enabled_result) in [
+                (alias, RcptResolution::Accept),
+                (
+                    "alias+tag@example.org",
+                    RcptResolution::Rewrite(alias.into()),
+                ),
+            ] {
+                assert_eq!(
+                    server.rcpt_resolve(address, true, 0).await.unwrap(),
+                    if enable {
+                        enabled_result
+                    } else {
+                        RcptResolution::UnknownRecipient
+                    }
+                );
+                assert_eq!(
+                    server.account_id_from_email(address, true).await.unwrap(),
+                    enable.then_some(account_id.document_id())
+                );
+            }
+        }
     }
 }

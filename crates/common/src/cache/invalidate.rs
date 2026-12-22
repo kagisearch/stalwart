@@ -15,7 +15,7 @@ use ahash::AHashSet;
 use registry::{
     schema::{
         prelude::{Object, ObjectInner, ObjectType, Property},
-        structs::{Account, Credential, DnsManagement, EmailAlias},
+        structs::{Account, Credential, DnsManagement},
     },
     types::{id::ObjectId, list::List},
 };
@@ -442,7 +442,8 @@ impl CacheInvalidationBuilder {
             domain_id: domain_id.document_id(),
             local_part_hash: hash_local_part(name),
         });
-        for alias in aliases.iter().filter(|alias: &&EmailAlias| alias.enable) {
+        // Disabled aliases also reserve their address in the registry.
+        for alias in aliases.iter() {
             self.invalidate(CacheInvalidation::EmailNegative {
                 domain_id: alias.domain_id.document_id(),
                 local_part_hash: hash_local_part(&alias.name),
