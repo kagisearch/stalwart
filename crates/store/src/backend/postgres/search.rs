@@ -422,8 +422,12 @@ impl PostgresStore {
                             values.push(FilterParam::Text(value));
                         }
                         KeyValueMatch::Exists => {
+                            // The column's statistics leave out wide values, so a common
+                            // header can look rare and be read from the GIN index alone,
+                            // across all accounts. The sub-select hides the key from the
+                            // planner, which then narrows by account as well.
                             values.push(FilterParam::Text(key));
-                            let _ = write!(query, " ? ${key_pos}");
+                            let _ = write!(query, "? (SELECT ${key_pos})");
                         }
                     }
                 }
