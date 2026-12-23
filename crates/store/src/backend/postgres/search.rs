@@ -9,7 +9,7 @@ use crate::{
         DELETE_CHUNK_SIZE, MIN_DELETE_CHUNK_SIZE, PostgresStore, PsqlSearchField, into_error,
         into_pool_error, is_timeout_error,
     },
-    dispatch::search::reads_message_headers,
+    dispatch::search::reads_headers_or_addresses,
     search::{
         IndexDocument, KeyValueMatch, SearchField, SearchFilter, SearchQuery, SearchResults,
         SearchValue, TextMatch, TracingSearchField,
@@ -217,7 +217,10 @@ impl PostgresStore {
         // The planner misjudges header filters and can read the whole account
         // instead of the candidates, so the candidates are read first.
         if matches!(index, SearchIndex::Email)
-            && reads_message_headers(filters)
+            && reads_headers_or_addresses(filters)
+            && filters
+                .iter()
+                .any(|filter| matches!(filter, SearchFilter::KeyValue { .. }))
             && let Some(account_id) = account_filter(filters)
             && let Some(columns) = account_first_columns(SearchField::DocumentId, filters)
         {
