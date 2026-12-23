@@ -172,7 +172,7 @@ impl EmailQuery for Server {
         if !residual_filters.is_empty() {
             let store = self.search_store();
             let candidates =
-                if store.supports_candidate_filter() && reads_message_headers(&residual_filters) {
+                if store.supports_windowed_walk() && reads_message_headers(&residual_filters) {
                     header_candidates(&cache.emails, &filter.row)
                 } else {
                     None
