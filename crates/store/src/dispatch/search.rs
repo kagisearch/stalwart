@@ -9,7 +9,7 @@ use crate::backend::postgres::search::DENSE_ACCOUNT_DOCUMENTS;
 use crate::{
     SearchStore, Store,
     search::{
-        IndexDocument, QueryResults, SearchField, SearchFilter, SearchQuery,
+        IndexDocument, KeyValueMatch, QueryResults, SearchField, SearchFilter, SearchQuery,
         split::{SplitFilter, split_filters},
     },
     write::SearchIndex,
@@ -401,6 +401,34 @@ impl SearchStore {
             SearchStore::MeiliSearch(store) => store.create_indexes().await,
         }
     }
+}
+
+/// Whether every condition besides the account asks if a header exists or
+/// contains some text. An index can't answer those alone: each message's
+/// headers have to be read. An exact value is left out, as an index finds it.
+pub fn reads_message_headers(filters: &[SearchFilter]) -> bool {
+    let mut has_header_filters = false;
+    for filter in filters {
+        match filter {
+            SearchFilter::KeyValue {
+                op: KeyValueMatch::Exists | KeyValueMatch::Contains(_),
+                ..
+            } => has_header_filters = true,
+            SearchFilter::Integer {
+                field: SearchField::AccountId,
+                ..
+            }
+            | SearchFilter::And
+            | SearchFilter::Or
+            | SearchFilter::Not
+            | SearchFilter::End => (),
+            SearchFilter::KeyValue { .. }
+            | SearchFilter::DocumentSet(_)
+            | SearchFilter::Text { .. }
+            | SearchFilter::Integer { .. } => return false,
+        }
+    }
+    has_header_filters
 }
 
 fn has_external_filters_only(filters: &[SearchFilter]) -> bool {
