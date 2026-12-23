@@ -9,6 +9,7 @@ use crate::{
         DELETE_CHUNK_SIZE, MIN_DELETE_CHUNK_SIZE, PostgresStore, PsqlSearchField, into_error,
         into_pool_error, is_timeout_error,
     },
+    dispatch::search::reads_message_headers,
     search::{
         IndexDocument, KeyValueMatch, SearchField, SearchFilter, SearchQuery, SearchResults,
         SearchValue, TextMatch, TracingSearchField,
@@ -182,25 +183,18 @@ impl PostgresStore {
     ) -> trc::Result<R> {
         let mut where_clause = String::new();
         let mut params = self.build_filter(&mut where_clause, filters, TsQueryForm::Inline);
-
-        let mut query = String::with_capacity(where_clause.len() + 160);
-        let _ = write!(query, "SELECT {} FROM (SELECT ", R::field().column());
-        for (pos, column) in columns.iter().enumerate() {
-            if pos > 0 {
-                query.push_str(", ");
-            }
-            query.push_str(column);
-        }
         let document_column = SearchField::DocumentId.column();
-        let _ = write!(
-            query,
-            " FROM {} WHERE {} = ${} AND {document_column} >= ${} AND {document_column} <= ${} \
-             OFFSET 0) c{where_clause}",
-            index.psql_table(),
-            SearchField::AccountId.column(),
+        let query = documents_first_query(
+            index,
+            R::field(),
+            columns,
+            &where_clause,
             params.len() + 1,
-            params.len() + 2,
-            params.len() + 3,
+            &format!(
+                "{document_column} >= ${} AND {document_column} <= ${}",
+                params.len() + 2,
+                params.len() + 3
+            ),
         );
         params.push(FilterParam::Integer(account_id, IntegerColumn::Int4));
         params.push(FilterParam::Integer(first_id.into(), IntegerColumn::Int4));
@@ -214,15 +208,39 @@ impl PostgresStore {
         filters: &[SearchFilter],
         candidates: &[u32],
     ) -> trc::Result<RoaringBitmap> {
-        let mut query = format!("SELECT docid FROM {}", index.psql_table());
-        let mut params = self.build_filter(&mut query, filters, TsQueryForm::Inline);
         let candidates = candidates
             .iter()
             .map(|document_id| document_id.cast_signed())
             .collect::<Vec<_>>();
+        let document_column = SearchField::DocumentId.column();
+
+        // The planner misjudges header filters and can read the whole account
+        // instead of the candidates, so the candidates are read first.
+        if matches!(index, SearchIndex::Email)
+            && reads_message_headers(filters)
+            && let Some(account_id) = account_filter(filters)
+            && let Some(columns) = account_first_columns(SearchField::DocumentId, filters)
+        {
+            let mut where_clause = String::new();
+            let mut params = self.build_filter(&mut where_clause, filters, TsQueryForm::Inline);
+            let query = documents_first_query(
+                index,
+                SearchField::DocumentId,
+                &columns,
+                &where_clause,
+                params.len() + 1,
+                &format!("{document_column} = ANY(${}::int4[])", params.len() + 2),
+            );
+            params.push(FilterParam::Integer(account_id, IntegerColumn::Int4));
+            params.push(FilterParam::Ids(&candidates));
+            return self.select(query, &params, TsQueryForm::Inline).await;
+        }
+
+        let mut query = format!("SELECT {document_column} FROM {}", index.psql_table());
+        let mut params = self.build_filter(&mut query, filters, TsQueryForm::Inline);
         let _ = write!(
             query,
-            "{} docid = ANY(${}::int4[])",
+            "{} {document_column} = ANY(${}::int4[])",
             if filters.is_empty() { " WHERE" } else { " AND" },
             params.len() + 1
         );
@@ -723,6 +741,26 @@ impl ToSql for UpsertParam<'_> {
             UpsertParam::Configs(configs) => configs.to_sql_checked(ty, out),
         }
     }
+}
+
+/// Reads the account's documents by primary key before applying the filters.
+/// `OFFSET 0` keeps the planner from merging the two steps.
+fn documents_first_query(
+    index: SearchIndex,
+    result: SearchField,
+    columns: &[&str],
+    where_clause: &str,
+    account_param: usize,
+    documents: &str,
+) -> String {
+    format!(
+        "SELECT {} FROM (SELECT {} FROM {} WHERE {} = ${account_param} AND {documents} \
+         OFFSET 0) c{where_clause}",
+        result.column(),
+        columns.join(", "),
+        index.psql_table(),
+        SearchField::AccountId.column(),
+    )
 }
 
 fn account_first_columns(

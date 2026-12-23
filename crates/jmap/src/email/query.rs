@@ -45,6 +45,7 @@ use jmap_proto::{
 };
 use std::future::Future;
 use store::{
+    dispatch::search::{MAX_FILTER_CANDIDATES, reads_message_headers},
     roaring::RoaringBitmap,
     search::{SearchComparator, SearchQuery},
     write::SearchIndex,
@@ -54,6 +55,8 @@ use types::acl::Acl;
 use window::{TextSource, TextWindow, WindowedWalk};
 
 const SPARSE_RESIDUAL_RATIO: u64 = 8;
+const MIN_HEADER_CANDIDATES: usize = 4_096;
+const HEADER_CANDIDATES_RATIO: usize = 8;
 
 pub trait EmailQuery: Sync + Send {
     fn email_query(
@@ -167,16 +170,26 @@ impl EmailQuery for Server {
         };
         let residual_filters = filter.residual_filters();
         if !residual_filters.is_empty() {
-            let residual = self
-                .search_store()
-                .filter_account(
-                    SearchQuery::new(SearchIndex::Email)
-                        .with_filters(residual_filters)
-                        .with_account_id(account_id)
-                        .with_mask(filter.readable(&cache)),
-                )
-                .await
-                .caused_by(trc::location!())?;
+            let store = self.search_store();
+            let candidates =
+                if store.supports_candidate_filter() && reads_message_headers(&residual_filters) {
+                    header_candidates(&cache.emails, &filter.row)
+                } else {
+                    None
+                };
+            let query = SearchQuery::new(SearchIndex::Email)
+                .with_filters(residual_filters)
+                .with_account_id(account_id);
+            let residual = match candidates {
+                Some(candidates) if candidates.is_empty() => Ok(RoaringBitmap::new()),
+                Some(candidates) => store.filter_candidates(&query, &candidates).await,
+                None => {
+                    store
+                        .filter_account(query.with_mask(filter.readable(&cache)))
+                        .await
+                }
+            }
+            .caused_by(trc::location!())?;
             if residual.is_empty() {
                 return Page::new(&request, max_results, query_state).finish();
             }
@@ -301,6 +314,23 @@ impl Pending {
             },
         }
     }
+}
+
+/// The messages that match every condition kept in the cache, such as mailbox
+/// and date, when they are few enough to check their headers one by one. A
+/// larger share of the account, or all of it, is left to the index, which is
+/// faster for rare headers.
+fn header_candidates(cache: &MessagesCache, filter: &RowFilter) -> Option<Vec<u32>> {
+    let limit =
+        (cache.len() / HEADER_CANDIDATES_RATIO).clamp(MIN_HEADER_CANDIDATES, MAX_FILTER_CANDIDATES);
+    let mut candidates = Vec::new();
+    for message in cache.iter().filter(|message| filter.matches(*message)) {
+        if candidates.len() == limit {
+            return None;
+        }
+        candidates.push(message.document_id());
+    }
+    (candidates.len() < cache.len()).then_some(candidates)
 }
 
 fn restrict_thread_keywords(
