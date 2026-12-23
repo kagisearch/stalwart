@@ -9,7 +9,8 @@ use crate::backend::postgres::search::DENSE_ACCOUNT_DOCUMENTS;
 use crate::{
     SearchStore, Store,
     search::{
-        IndexDocument, KeyValueMatch, QueryResults, SearchField, SearchFilter, SearchQuery,
+        EmailSearchField, IndexDocument, KeyValueMatch, QueryResults, SearchField, SearchFilter,
+        SearchQuery,
         split::{SplitFilter, split_filters},
     },
     write::SearchIndex,
@@ -403,17 +404,29 @@ impl SearchStore {
     }
 }
 
-/// Whether every condition besides the account asks if a header exists or
-/// contains some text. An index can't answer those alone: each message's
-/// headers have to be read. An exact value is left out, as an index finds it.
-pub fn reads_message_headers(filters: &[SearchFilter]) -> bool {
-    let mut has_header_filters = false;
+/// Whether every condition besides the account looks for words in an address,
+/// or asks if a header exists or contains some text. Common words such as
+/// "noreply" are in much of an account's mail, and an index can't answer the
+/// header conditions alone, so a short list of messages helps both. An exact
+/// header value is left out, as an index finds it.
+pub fn reads_headers_or_addresses(filters: &[SearchFilter]) -> bool {
+    let mut has_conditions = false;
     for filter in filters {
         match filter {
             SearchFilter::KeyValue {
                 op: KeyValueMatch::Exists | KeyValueMatch::Contains(_),
                 ..
-            } => has_header_filters = true,
+            }
+            | SearchFilter::Text {
+                field:
+                    SearchField::Email(
+                        EmailSearchField::From
+                        | EmailSearchField::To
+                        | EmailSearchField::Cc
+                        | EmailSearchField::Bcc,
+                    ),
+                ..
+            } => has_conditions = true,
             SearchFilter::Integer {
                 field: SearchField::AccountId,
                 ..
@@ -428,7 +441,7 @@ pub fn reads_message_headers(filters: &[SearchFilter]) -> bool {
             | SearchFilter::Integer { .. } => return false,
         }
     }
-    has_header_filters
+    has_conditions
 }
 
 fn has_external_filters_only(filters: &[SearchFilter]) -> bool {
