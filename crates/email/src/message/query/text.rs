@@ -5,11 +5,22 @@
  */
 
 use crate::message::index::subject::{search_subject, search_subject_query};
-use nlp::{language::Language, tokenizers::word::has_alnum_run};
+use nlp::{
+    language::{Language, stopwords::STOP_WORDS},
+    tokenizers::word::has_alnum_run,
+};
 use std::borrow::Cow;
 use store::search::{EmailSearchField, SearchFilter};
 
 const MAX_TEXT_TOKENS: usize = 8;
+
+/// Pieces of English contractions that are on the stop word list, but that
+/// PostgreSQL indexes. Some are words of their own, like "won" or "haven".
+const INDEXED_CONTRACTIONS: &[&str] = &[
+    "ain", "aren", "couldn", "d", "didn", "doesn", "hadn", "hasn", "haven", "isn", "ll", "m", "ma",
+    "mightn", "mustn", "needn", "o", "re", "shan", "shouldn", "ve", "wasn", "weren", "won",
+    "wouldn", "y",
+];
 
 pub(super) fn strip_subject_prefix(text: &str) -> Cow<'_, str> {
     let trimmed = text.trim();
@@ -35,7 +46,56 @@ pub(super) fn strip_subject_prefix(text: &str) -> Cow<'_, str> {
 }
 
 pub(super) fn push_text(filters: &mut Vec<SearchFilter>, text: &str, language: Language) {
-    let mut tokens = TextTokens { rest: text }.filter(|token| has_alnum_run(token));
+    let tokens = TextTokens { rest: text }.filter(|token| has_alnum_run(token));
+    let mut words = tokens
+        .clone()
+        .filter(|token| !is_stop_word(token, language))
+        .peekable();
+    if words.peek().is_some() {
+        push_tokens(filters, words, text, language);
+    } else {
+        push_tokens(filters, tokens, text, language);
+    }
+}
+
+/// Whether the index may have left this word out of a message. Every token has
+/// to match, so requiring such a word hides the messages that contain it.
+fn is_stop_word(token: &str, language: Language) -> bool {
+    let is_quoted = token.len() > 1
+        && ['"', '\'']
+            .iter()
+            .any(|&quote| token.starts_with(quote) && token.ends_with(quote));
+    if is_quoted || token.ends_with('*') {
+        return false;
+    }
+    let word = token
+        .trim_matches(|ch: char| !ch.is_alphanumeric())
+        .to_lowercase();
+    // The index splits a contraction, as in "don't", at its apostrophe
+    word.split(['\'', '\u{2019}']).all(|part| {
+        [language, Language::English]
+            .into_iter()
+            .any(|language| is_stop_word_of(part, language))
+    })
+}
+
+fn is_stop_word_of(word: &str, language: Language) -> bool {
+    if language == Language::English && INDEXED_CONTRACTIONS.contains(&word) {
+        return false;
+    }
+    STOP_WORDS
+        .get(language as usize)
+        .copied()
+        .flatten()
+        .is_some_and(|is_stop_word| is_stop_word(word))
+}
+
+fn push_tokens<'x>(
+    filters: &mut Vec<SearchFilter>,
+    mut tokens: impl Iterator<Item = &'x str>,
+    text: &str,
+    language: Language,
+) {
     let Some(first) = tokens.next() else {
         push_text_fields(filters, text, language);
         return;
@@ -68,6 +128,7 @@ fn push_text_fields(filters: &mut Vec<SearchFilter>, text: &str, language: Langu
     ]);
 }
 
+#[derive(Clone)]
 struct TextTokens<'x> {
     rest: &'x str,
 }
